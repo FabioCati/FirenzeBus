@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   build-and-deploy:
+    timeout-minutes: 25
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -32,7 +33,7 @@ jobs:
 
       - name: Generate Florence per-stop schedules from official GTFS
         run: |
-          python3 scripts/build_florence_schedules.py --out-dir site/schedules
+          python3 -u scripts/build_florence_schedules.py --out-dir site/schedules
           touch site/.nojekyll
           cat << 'EOF' > site/index.html
           <!doctype html>

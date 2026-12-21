@@ -99,15 +99,25 @@ def load_hub_mapping_from_catalog(catalog_path: Path) -> dict[str, str]:
 
 
 def download_gtfs_zip(url: str, dest_path: Path) -> None:
-    print(f"Downloading GTFS static archive from {url} ...")
+    print(f"Downloading GTFS static archive from {url} ...", flush=True)
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "FirenzeBusScheduleBuilder/1.0 (+https://github.com/FabioCati/FirenzeBus)"},
     )
+    downloaded = 0
+    next_log = 25 * 1024 * 1024
     with urllib.request.urlopen(req, timeout=180) as resp, dest_path.open("wb") as out:
-        shutil.copyfileobj(resp, out, length=1024 * 1024)
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+            downloaded += len(chunk)
+            if downloaded >= next_log:
+                print(f"  ... {downloaded / (1024 * 1024):.0f} MB downloaded", flush=True)
+                next_log += 25 * 1024 * 1024
     size_mb = dest_path.stat().st_size / (1024 * 1024)
-    print(f"Downloaded {size_mb:.1f} MB to {dest_path}")
+    print(f"Downloaded {size_mb:.1f} MB to {dest_path}", flush=True)
 
 
 def open_csv_in_zip(zf: zipfile.ZipFile, name: str):
