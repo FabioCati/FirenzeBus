@@ -45,7 +45,8 @@ fun Modifier.hazeFrosted(
     val opaqueBackdrop = tintColor.copy(alpha = 1f)
 
     val base = this.clip(shape)
-    val frosted = if (hazeState != null) {
+    val hasActiveHazeSource = hazeState != null && hazeState.areas.isNotEmpty()
+    val frosted = if (hasActiveHazeSource) {
         val style = HazeStyle(
             backgroundColor = opaqueBackdrop,
             tint = HazeTint(tintColor),

@@ -1791,10 +1791,28 @@ class ToscanaGtfsRtTransitRepository(
         val validStus = preferredTu.stopTimeUpdates.filter { it.scheduleRelationship != 1 }
         val currentSeq = vehicle?.currentStopSequence ?: 0
 
+        val seqBasedIndex = if (currentSeq > 0) {
+            validStus.indexOfFirst { it.stopSequence >= currentSeq }.takeIf { it >= 0 }
+        } else {
+            null
+        }
+        val timeBasedIndex = validStus
+            .indexOfFirst { (it.effectiveTimeSeconds ?: Long.MAX_VALUE) >= now - 30L }
+            .takeIf { it >= 0 }
         val currentIndex = when {
-            currentSeq > 0 -> validStus.indexOfFirst { it.stopSequence >= currentSeq }.takeIf { it >= 0 }
-            else -> validStus.indexOfFirst { (it.effectiveTimeSeconds ?: Long.MAX_VALUE) >= now }.takeIf { it >= 0 }
-        } ?: 0
+            seqBasedIndex != null && timeBasedIndex != null -> {
+                val seqEta = validStus[seqBasedIndex].effectiveTimeSeconds
+                // If GPS currentStopSequence is stale (pointing to a stop >60s in the past), follow live ETAs.
+                if (seqEta != null && seqEta < now - 60L) {
+                    timeBasedIndex
+                } else {
+                    maxOf(seqBasedIndex, timeBasedIndex)
+                }
+            }
+            timeBasedIndex != null -> timeBasedIndex
+            seqBasedIndex != null -> seqBasedIndex
+            else -> validStus.lastIndex.coerceAtLeast(0)
+        }
 
         val mappedStops = validStus.mapIndexed { index, stu ->
             val stopMeta = FlorenceGtfsCatalog.stopsByGtfsId[stu.stopId]
@@ -1836,10 +1854,18 @@ class ToscanaGtfsRtTransitRepository(
             )
         }
 
-        val startName = mappedStops.firstOrNull()?.name ?: "Firenze"
-        val destination = mappedStops.lastOrNull()?.name
+        val firstKnownStopName = validStus.firstOrNull()?.let { FlorenceGtfsCatalog.stopsByGtfsId[it.stopId]?.name }
+        val lastKnownStopName = validStus.lastOrNull()?.let { FlorenceGtfsCatalog.stopsByGtfsId[it.stopId]?.name }
+        val routeTerminusFallback = if (preferredTu.trip.directionId == 1) {
+            routeMeta.longName.substringBefore(" - ", routeMeta.longName)
+        } else {
+            routeMeta.longName.substringAfter(" - ", routeMeta.longName)
+        }
+        val startName = firstKnownStopName
+            ?: routeMeta.longName.substringBefore(" - ", "Firenze")
+        val destination = lastKnownStopName
             ?: seedLine?.destination
-            ?: routeMeta.longName.substringAfter(" - ", routeMeta.longName)
+            ?: routeTerminusFallback
 
         val vehicleLabel = vehicle?.vehicle?.label?.ifBlank { null }
             ?: vehicle?.vehicle?.id?.ifBlank { null }

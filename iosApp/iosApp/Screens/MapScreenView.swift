@@ -16,7 +16,14 @@ struct MapScreenView: View {
     let leadingChromeInset: CGFloat
     let bottomChromeInset: CGFloat
 
+    private enum WideSheetDetent {
+        case hidden
+        case half
+        case expanded
+    }
+
     @State private var isSheetExpanded = false
+    @State private var wideSheetDetent: WideSheetDetent = .half
     @FocusState private var isSearchFocused: Bool
 
     var body: some View {
@@ -34,7 +41,14 @@ struct MapScreenView: View {
                 userLocation: state.userLocation,
                 cameraFocusTick: Int(state.cameraFocusTick),
                 recenterTick: Int(state.recenterTick),
-                onSelectStop: { store.selectStop($0) },
+                onSelectStop: {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                        if wideSheetDetent == .hidden {
+                            wideSheetDetent = .half
+                        }
+                    }
+                    store.selectStop($0)
+                },
                 onTapBus: { store.tapBus($0) }
             )
             .ignoresSafeArea()
@@ -44,6 +58,13 @@ struct MapScreenView: View {
                 wideOverlayLayout(state: state, tokens: tokens)
             } else {
                 phoneOverlayLayout(state: state, tokens: tokens)
+            }
+        }
+        .onChange(of: state.selectedStop?.id) { oldId, newId in
+            if oldId != nil, newId != nil, oldId != newId, wideSheetDetent == .hidden {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    wideSheetDetent = .half
+                }
             }
         }
     }
@@ -113,90 +134,176 @@ struct MapScreenView: View {
         }
     }
 
-    // MARK: - Foldable & iPad Layout
+    // MARK: - Foldable & iPad Layout (Right-Anchored Bottom Sheet)
     @ViewBuilder
     private func wideOverlayLayout(state: MapUiState, tokens: IOSDesignTokens) -> some View {
         let paneWidth: CGFloat = formFactor == .tablet ? 378 : 332
+        let activeDetent: WideSheetDetent = store.tripState.tripDetail != nil ? .expanded : wideSheetDetent
+        let showWidePane = activeDetent != .hidden
 
-        HStack(alignment: .top, spacing: 12) {
-            // Left / center map HUD column
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        searchCapsule(state: state, tokens: tokens)
-                            .frame(maxWidth: 420)
+        GeometryReader { geo in
+            let halfHeight = max(290, geo.size.height * 0.50)
+            let expandedHeight = max(380, geo.size.height - 24)
+            let currentHeight: CGFloat = activeDetent == .expanded ? expandedHeight : halfHeight
 
-                        if !state.searchQuery.isEmpty && !state.searchResults.isEmpty {
-                            searchResultsPopover(state: state, tokens: tokens)
+            HStack(alignment: .bottom, spacing: 12) {
+                // Left / center map HUD column
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            searchCapsule(state: state, tokens: tokens)
                                 .frame(maxWidth: 420)
-                        } else {
-                            filterChipsRail(state: state, tokens: tokens)
-                                .frame(maxWidth: 460)
-                        }
-                    }
 
-                    Spacer(minLength: 4)
-
-                    // Circular glass map controls
-                    VStack(spacing: 10) {
-                        if formFactor == .foldable {
-                            glassIconButton(
-                                systemImage: tokens.isDark ? "sun.max.fill" : "moon.fill",
-                                label: tokens.isDark ? "Passa al tema chiaro" : "Passa al tema scuro",
-                                tokens: tokens
-                            ) {
-                                store.toggleTheme(currentlyDark: tokens.isDark)
+                            if !state.searchQuery.isEmpty && !state.searchResults.isEmpty {
+                                searchResultsPopover(state: state, tokens: tokens)
+                                    .frame(maxWidth: 420)
+                            } else {
+                                filterChipsRail(state: state, tokens: tokens)
+                                    .frame(maxWidth: 460)
                             }
                         }
 
-                        glassIconButton(
-                            systemImage: "location.fill",
-                            label: "Fermata più vicina alla tua posizione",
-                            tokens: tokens
-                        ) {
-                            store.recenterMap()
+                        Spacer(minLength: 4)
+
+                        // Circular glass map controls
+                        VStack(spacing: 10) {
+                            if formFactor == .foldable {
+                                glassIconButton(
+                                    systemImage: tokens.isDark ? "sun.max.fill" : "moon.fill",
+                                    label: tokens.isDark ? "Passa al tema chiaro" : "Passa al tema scuro",
+                                    tokens: tokens
+                                ) {
+                                    store.toggleTheme(currentlyDark: tokens.isDark)
+                                }
+                            }
+
+                            glassIconButton(
+                                systemImage: "location.fill",
+                                label: "Fermata più vicina alla tua posizione",
+                                tokens: tokens
+                            ) {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                    if wideSheetDetent == .hidden {
+                                        wideSheetDetent = .half
+                                    }
+                                }
+                                store.recenterMap()
+                            }
+                        }
+                    }
+
+                    Spacer(minLength: 8)
+
+                    HStack(alignment: .bottom, spacing: 12) {
+                        if let bus = state.toastBus, let line = state.toastBusLine {
+                            BusQuickToastView(
+                                bus: bus,
+                                line: line,
+                                onOpenTrip: {
+                                    store.openTrip(lineId: line.id, originStopId: state.selectedStop?.id)
+                                },
+                                onDismiss: { store.dismissBusToast() }
+                            )
+                            .frame(maxWidth: 380)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+
+                        Spacer(minLength: 8)
+
+                        if !showWidePane, let stop = state.selectedStop {
+                            Button {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                    wideSheetDetent = .half
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "chevron.up")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundStyle(tokens.tint)
+                                    Text(stop.name)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(tokens.primaryText)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .liquidGlass(in: Capsule(), strength: .regular, shadowRadius: 12)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Mostra dettagli fermata \(stop.name)")
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
                 }
+                .padding(.leading, leadingChromeInset)
+                .padding(.trailing, showWidePane ? 0 : 14)
+                .padding(.top, 12)
+                .padding(.bottom, 14)
 
-                Spacer(minLength: 8)
+                // Right-anchored Liquid Glass Bottom Sheet (Stop Board or Trip Detail)
+                if showWidePane {
+                    VStack(spacing: 0) {
+                        // Grabber handle (tap to toggle half/expanded, drag up/down across all 3 detents)
+                        Capsule()
+                            .fill(tokens.secondaryText.opacity(0.35))
+                            .frame(width: 38, height: 4.5)
+                            .padding(.top, 9)
+                            .padding(.bottom, 6)
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                    wideSheetDetent = activeDetent == .expanded ? .half : .expanded
+                                }
+                            }
+                            .gesture(
+                                DragGesture(minimumDistance: 16)
+                                    .onEnded { value in
+                                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                            if value.translation.height < -24 {
+                                                wideSheetDetent = .expanded
+                                            } else if value.translation.height > 24 {
+                                                if activeDetent == .expanded {
+                                                    wideSheetDetent = .half
+                                                } else {
+                                                    if store.tripState.tripDetail != nil {
+                                                        store.closeTrip()
+                                                    }
+                                                    wideSheetDetent = .hidden
+                                                }
+                                            }
+                                        }
+                                    }
+                            )
 
-                if let bus = state.toastBus, let line = state.toastBusLine {
-                    BusQuickToastView(
-                        bus: bus,
-                        line: line,
-                        onOpenTrip: {
-                            store.openTrip(lineId: line.id, originStopId: state.selectedStop?.id)
-                        },
-                        onDismiss: { store.dismissBusToast() }
-                    )
-                    .frame(maxWidth: 380)
+                        if let trip = store.tripState.tripDetail {
+                            TripDetailView(
+                                trip: trip,
+                                embeddedInPane: true,
+                                onClose: { store.closeTrip() },
+                                onSelectStop: { store.selectStopFromTimeline($0) }
+                            )
+                        } else {
+                            stopBoardContent(
+                                state: state,
+                                tokens: tokens,
+                                isExpandable: true,
+                                onClosePane: {
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                        wideSheetDetent = .hidden
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .frame(width: paneWidth, height: currentHeight)
+                    .liquidGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous), strength: .strong, shadowRadius: 20)
+                    .padding(.bottom, 14)
+                    .padding(.trailing, 14)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .padding(.leading, leadingChromeInset)
-            .padding(.top, 12)
-            .padding(.bottom, 14)
-
-            // Right floating Liquid Glass detail pane (Stop Board or Trip Detail)
-            Group {
-                if let trip = store.tripState.tripDetail {
-                    TripDetailView(
-                        trip: trip,
-                        embeddedInPane: true,
-                        onClose: { store.closeTrip() },
-                        onSelectStop: { store.selectStopFromTimeline($0) }
-                    )
-                } else {
-                    stopBoardContent(state: state, tokens: tokens, isExpandable: false)
-                }
-            }
-            .frame(width: paneWidth)
-            .frame(maxHeight: .infinity)
-            .liquidGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous), strength: .strong, shadowRadius: 20)
-            .padding(.top, 12)
-            .padding(.bottom, 14)
-            .padding(.trailing, 14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
     }
 
@@ -241,7 +348,12 @@ struct MapScreenView: View {
 
     // MARK: - Stop Board Body (shared between iPhone sheet and iPad/Foldable pane)
     @ViewBuilder
-    private func stopBoardContent(state: MapUiState, tokens: IOSDesignTokens, isExpandable: Bool) -> some View {
+    private func stopBoardContent(
+        state: MapUiState,
+        tokens: IOSDesignTokens,
+        isExpandable: Bool,
+        onClosePane: (() -> Void)? = nil
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             // Stop Header
             if let stop = state.selectedStop {
@@ -290,6 +402,22 @@ struct MapScreenView: View {
                     .buttonStyle(.plain)
                     .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel(state.isSelectedStopFavorite ? "Rimuovi dai preferiti" : "Aggiungi ai preferiti")
+
+                    if let onClosePane {
+                        Button(action: onClosePane) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(tokens.secondaryText)
+                                .frame(width: 36, height: 36)
+                                .background(
+                                    Circle()
+                                        .fill(tokens.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.05))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel("Chiudi pannello fermata")
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, isExpandable ? 0 : 14)

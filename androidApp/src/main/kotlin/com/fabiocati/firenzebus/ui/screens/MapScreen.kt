@@ -2,13 +2,19 @@ package com.fabiocati.firenzebus.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,7 +24,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,17 +68,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collapse
@@ -85,6 +96,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.fabiocati.firenzebus.shared.domain.model.BusFilter
 import com.fabiocati.firenzebus.shared.domain.model.GeoDistance
@@ -104,8 +116,15 @@ import com.fabiocati.firenzebus.ui.theme.LocalFirenzeColors
 import com.fabiocati.firenzebus.ui.theme.hazeFrosted
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+
+private enum class AdaptiveSheetDetent {
+    HIDDEN,
+    PARTIALLY_EXPANDED,
+    EXPANDED,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -150,9 +169,34 @@ fun MapScreen(
     )
     val scaffoldState = rememberBottomSheetScaffoldState(bottomSheetState = sheetState)
     var searchDropdownOpen by rememberSaveable { mutableStateOf(false) }
+    var adaptiveDetent by rememberSaveable { mutableStateOf(AdaptiveSheetDetent.PARTIALLY_EXPANDED) }
+    var lastObservedStopId by remember { mutableStateOf(mapState.selectedStop?.id) }
 
-    fun ensurePhoneSheetVisible(expand: Boolean = false) {
-        if (isAdaptive) return
+    LaunchedEffect(mapState.selectedStop?.id) {
+        val currentId = mapState.selectedStop?.id
+        if (currentId != null && lastObservedStopId != null && currentId != lastObservedStopId) {
+            if (adaptiveDetent == AdaptiveSheetDetent.HIDDEN) {
+                adaptiveDetent = AdaptiveSheetDetent.PARTIALLY_EXPANDED
+            }
+        }
+        lastObservedStopId = currentId
+    }
+
+    LaunchedEffect(activeTripDetail) {
+        if (isAdaptive && activeTripDetail != null) {
+            adaptiveDetent = AdaptiveSheetDetent.EXPANDED
+        }
+    }
+
+    fun ensureStopDetailsVisible(expand: Boolean = false) {
+        if (isAdaptive) {
+            adaptiveDetent = when {
+                expand -> AdaptiveSheetDetent.EXPANDED
+                adaptiveDetent == AdaptiveSheetDetent.HIDDEN -> AdaptiveSheetDetent.PARTIALLY_EXPANDED
+                else -> adaptiveDetent
+            }
+            return
+        }
         coroutineScope.launch {
             if (expand) {
                 sheetState.expand()
@@ -170,15 +214,158 @@ fun MapScreen(
         coroutineScope.launch { sheetState.partialExpand() }
     }
 
+    BackHandler(
+        enabled = isAdaptive &&
+            !searchDropdownOpen &&
+            activeTripDetail == null &&
+            adaptiveDetent != AdaptiveSheetDetent.HIDDEN,
+    ) {
+        adaptiveDetent = when (adaptiveDetent) {
+            AdaptiveSheetDetent.EXPANDED -> AdaptiveSheetDetent.PARTIALLY_EXPANDED
+            AdaptiveSheetDetent.PARTIALLY_EXPANDED -> AdaptiveSheetDetent.HIDDEN
+            AdaptiveSheetDetent.HIDDEN -> AdaptiveSheetDetent.HIDDEN
+        }
+    }
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val totalWidth = maxWidth
         val totalHeight = maxHeight
+        val density = LocalDensity.current
         val navRailWidth = if (isAdaptive) 80.dp else 0.dp
-        val sidePaneWidth = when (formFactor) {
+        val fullSidePaneWidth = when (formFactor) {
             FirenzeFormFactor.PHONE -> 0.dp
             FirenzeFormFactor.FOLDABLE -> ((totalWidth - hingeWidthDp) / 2f).coerceIn(320.dp, 420.dp)
             FirenzeFormFactor.TABLET -> 368.dp
         }
+
+        val adaptiveExpandedHeight = (maxHeight - statusTop - 12.dp).coerceAtLeast(360.dp)
+        val adaptiveHalfHeight = (maxHeight * 0.50f)
+            .coerceIn(280.dp, (adaptiveExpandedHeight - 64.dp).coerceAtLeast(280.dp))
+        val adaptiveHalfPx = with(density) { adaptiveHalfHeight.toPx() }
+        val adaptiveExpandedPx = with(density) { adaptiveExpandedHeight.toPx() }
+
+        val effectiveAdaptiveDetent = if (activeTripDetail != null && adaptiveDetent == AdaptiveSheetDetent.HIDDEN) {
+            AdaptiveSheetDetent.EXPANDED
+        } else {
+            adaptiveDetent
+        }
+        val showAdaptiveSidePane = isAdaptive && effectiveAdaptiveDetent != AdaptiveSheetDetent.HIDDEN
+        val targetAdaptiveHeightPx = when (effectiveAdaptiveDetent) {
+            AdaptiveSheetDetent.HIDDEN -> 0f
+            AdaptiveSheetDetent.PARTIALLY_EXPANDED -> adaptiveHalfPx
+            AdaptiveSheetDetent.EXPANDED -> adaptiveExpandedPx
+        }
+        val adaptiveSheetHeightPx = remember { Animatable(targetAdaptiveHeightPx) }
+
+        LaunchedEffect(targetAdaptiveHeightPx, isAdaptive) {
+            if (isAdaptive) {
+                adaptiveSheetHeightPx.animateTo(
+                    targetValue = targetAdaptiveHeightPx,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+        }
+
+        fun settleAdaptiveSheet(velocityY: Float) {
+            val current = adaptiveSheetHeightPx.value
+            val nextDetent = when {
+                velocityY < -450f -> if (current < adaptiveHalfPx * 0.85f) {
+                    AdaptiveSheetDetent.PARTIALLY_EXPANDED
+                } else {
+                    AdaptiveSheetDetent.EXPANDED
+                }
+                velocityY > 450f -> if (current > adaptiveHalfPx * 1.15f) {
+                    AdaptiveSheetDetent.PARTIALLY_EXPANDED
+                } else {
+                    AdaptiveSheetDetent.HIDDEN
+                }
+                else -> {
+                    val dHidden = abs(current - 0f)
+                    val dHalf = abs(current - adaptiveHalfPx)
+                    val dExpanded = abs(current - adaptiveExpandedPx)
+                    when {
+                        dHidden <= dHalf && dHidden <= dExpanded -> AdaptiveSheetDetent.HIDDEN
+                        dHalf <= dExpanded -> AdaptiveSheetDetent.PARTIALLY_EXPANDED
+                        else -> AdaptiveSheetDetent.EXPANDED
+                    }
+                }
+            }
+            if (nextDetent == AdaptiveSheetDetent.HIDDEN && activeTripDetail != null) {
+                onCloseTrip()
+            }
+            adaptiveDetent = nextDetent
+            val snapTarget = when (nextDetent) {
+                AdaptiveSheetDetent.HIDDEN -> 0f
+                AdaptiveSheetDetent.PARTIALLY_EXPANDED -> adaptiveHalfPx
+                AdaptiveSheetDetent.EXPANDED -> adaptiveExpandedPx
+            }
+            coroutineScope.launch {
+                adaptiveSheetHeightPx.animateTo(
+                    targetValue = snapTarget,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+        }
+
+        val adaptiveNestedScroll = remember(adaptiveHalfPx, adaptiveExpandedPx, activeTripDetail) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    // Dragging UP while sheet is below full height expands sheet before scrolling inner list
+                    if (available.y < 0f && adaptiveSheetHeightPx.value < adaptiveExpandedPx - 1f) {
+                        val next = (adaptiveSheetHeightPx.value - available.y).coerceIn(0f, adaptiveExpandedPx)
+                        val consumedY = adaptiveSheetHeightPx.value - next
+                        coroutineScope.launch { adaptiveSheetHeightPx.snapTo(next) }
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    // Dragging DOWN once inner list is at the top collapses sheet smoothly
+                    if (available.y > 0f && adaptiveSheetHeightPx.value > 0f) {
+                        val next = (adaptiveSheetHeightPx.value - available.y).coerceIn(0f, adaptiveExpandedPx)
+                        val consumedY = adaptiveSheetHeightPx.value - next
+                        coroutineScope.launch { adaptiveSheetHeightPx.snapTo(next) }
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    val cur = adaptiveSheetHeightPx.value
+                    val notAtRest = abs(cur - 0f) > 2f &&
+                        abs(cur - adaptiveHalfPx) > 2f &&
+                        abs(cur - adaptiveExpandedPx) > 2f
+                    if (notAtRest) {
+                        settleAdaptiveSheet(available.y)
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+
+        val sidePaneWidth by animateDpAsState(
+            targetValue = if (showAdaptiveSidePane) fullSidePaneWidth else 0.dp,
+            label = "adaptiveSidePaneWidth",
+        )
+        val topOverlayRightClearance by animateDpAsState(
+            targetValue = if (isAdaptive && effectiveAdaptiveDetent == AdaptiveSheetDetent.EXPANDED) {
+                fullSidePaneWidth
+            } else {
+                0.dp
+            },
+            label = "adaptiveTopOverlayClearance",
+        )
 
         val bottomNavBarHeight = navBottom + 76.dp
         val topOverlayClearance = statusTop + 112.dp
@@ -199,8 +386,12 @@ fun MapScreen(
             PaddingValues(
                 start = navRailWidth,
                 top = statusTop + 108.dp,
-                end = sidePaneWidth,
-                bottom = navBottom,
+                end = topOverlayRightClearance,
+                bottom = if (effectiveAdaptiveDetent == AdaptiveSheetDetent.PARTIALLY_EXPANDED) {
+                    adaptiveHalfHeight * 0.35f
+                } else {
+                    navBottom
+                },
             )
         } else {
             PaddingValues(
@@ -210,7 +401,7 @@ fun MapScreen(
         }
 
         if (isAdaptive) {
-            // 1A. ADAPTIVE (Foldable / Tablet): Full-bleed map + right translucent side pane
+            // 1A. ADAPTIVE (Foldable / Tablet): Full-bleed map + right-anchored draggable Bottom Sheet
             FlorenceTransitMap(
                 stops = mapState.stops,
                 lines = mapState.lines,
@@ -224,6 +415,9 @@ fun MapScreen(
                 mapContentPadding = mapContentPadding,
                 onStopClick = { stopId ->
                     searchDropdownOpen = false
+                    if (adaptiveDetent == AdaptiveSheetDetent.HIDDEN) {
+                        adaptiveDetent = AdaptiveSheetDetent.PARTIALLY_EXPANDED
+                    }
                     onSelectStop(stopId)
                 },
                 onBusClick = { busId ->
@@ -258,11 +452,65 @@ fun MapScreen(
                 )
             }
 
+            // Floating pill to re-open closed right bottom sheet on Foldable / Tablet
+            val collapsedStop = mapState.selectedStop
+            AnimatedVisibility(
+                visible = !showAdaptiveSidePane && collapsedStop != null,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 72.dp,
+                        bottom = navBottom + 14.dp,
+                    ),
+            ) {
+                if (collapsedStop != null) {
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .hazeFrosted(
+                                hazeState = hazeState,
+                                tier = HazeTier.REGULAR,
+                                shape = CircleShape,
+                            )
+                            .clickable(role = Role.Button) {
+                                adaptiveDetent = AdaptiveSheetDetent.PARTIALLY_EXPANDED
+                            }
+                            .semantics {
+                                contentDescription = "Mostra dettagli fermata ${collapsedStop.name}"
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = null,
+                            tint = colors.cobalt,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = collapsedStop.name,
+                            color = colors.ink,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
             SquircleMapFab(
                 icon = Icons.Rounded.MyLocation,
                 contentDescription = "Fermata più vicina alla tua posizione",
                 hazeState = hazeState,
-                onClick = onRecenter,
+                onClick = {
+                    if (adaptiveDetent == AdaptiveSheetDetent.HIDDEN) {
+                        adaptiveDetent = AdaptiveSheetDetent.PARTIALLY_EXPANDED
+                    }
+                    onRecenter()
+                },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(
@@ -271,41 +519,70 @@ fun MapScreen(
                     ),
             )
 
-            // Foldable / Tablet right translucent Haze pane (Stop Board OR Trip Detail)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(sidePaneWidth)
-                    .fillMaxHeight(),
-            ) {
-                if (activeTripDetail != null) {
-                    TripDetailContent(
-                        trip = activeTripDetail,
-                        hazeState = hazeState,
-                        isSidePane = true,
-                        bottomPadding = PaddingValues(bottom = navBottom + 12.dp),
-                        onBack = onCloseTrip,
-                        onStopClick = { stopId ->
-                            onSelectStop(stopId)
-                            onCloseTrip()
-                        },
-                    )
-                } else {
-                    StopBoardPanel(
-                        mapState = mapState,
-                        scheduleState = scheduleState,
-                        hazeState = hazeState,
-                        isSidePane = true,
-                        bottomContentPadding = PaddingValues(bottom = navBottom + 12.dp),
-                        sheetState = null,
-                        onToggleFavorite = onToggleFavorite,
-                        onSelectSheetTab = onSelectSheetTab,
-                        onSelectServiceDay = onSelectServiceDay,
-                        onSelectScheduleLine = onSelectScheduleLine,
-                        onOpenTrip = onOpenTrip,
-                        onResetFilter = { onSelectFilter(BusFilter.ALL) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+            // Right-anchored draggable Bottom Sheet on Foldable / Tablet (sized strictly to visible height
+            // so the map area above the sheet stays 100% interactive!)
+            val currentSheetHeightDp = with(density) { adaptiveSheetHeightPx.value.coerceAtLeast(0f).toDp() }
+            if (adaptiveSheetHeightPx.value > 0.5f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .width(fullSidePaneWidth)
+                        .height(currentSheetHeightDp)
+                        .nestedScroll(adaptiveNestedScroll)
+                        .draggable(
+                            orientation = Orientation.Vertical,
+                            state = rememberDraggableState { delta ->
+                                val next = (adaptiveSheetHeightPx.value - delta).coerceIn(0f, adaptiveExpandedPx)
+                                coroutineScope.launch { adaptiveSheetHeightPx.snapTo(next) }
+                            },
+                            onDragStopped = { velocity ->
+                                settleAdaptiveSheet(velocity)
+                            },
+                        ),
+                ) {
+                    if (activeTripDetail != null) {
+                        TripDetailContent(
+                            trip = activeTripDetail,
+                            hazeState = hazeState,
+                            isSidePane = true,
+                            bottomPadding = PaddingValues(bottom = navBottom + 12.dp),
+                            onBack = onCloseTrip,
+                            onStopClick = { stopId ->
+                                onSelectStop(stopId)
+                                onCloseTrip()
+                            },
+                        )
+                    } else {
+                        StopBoardPanel(
+                            mapState = mapState,
+                            scheduleState = scheduleState,
+                            hazeState = hazeState,
+                            isSidePane = true,
+                            bottomContentPadding = PaddingValues(bottom = navBottom + 12.dp),
+                            sheetState = null,
+                            isSideSheetExpanded = effectiveAdaptiveDetent == AdaptiveSheetDetent.EXPANDED,
+                            onToggleSideSheetDetent = {
+                                adaptiveDetent = if (effectiveAdaptiveDetent == AdaptiveSheetDetent.EXPANDED) {
+                                    AdaptiveSheetDetent.PARTIALLY_EXPANDED
+                                } else {
+                                    AdaptiveSheetDetent.EXPANDED
+                                }
+                            },
+                            onClosePane = { adaptiveDetent = AdaptiveSheetDetent.HIDDEN },
+                            onToggleFavorite = onToggleFavorite,
+                            onSelectSheetTab = { tab ->
+                                onSelectSheetTab(tab)
+                                if (tab == StopSheetTab.SCHEDULE) {
+                                    adaptiveDetent = AdaptiveSheetDetent.EXPANDED
+                                }
+                            },
+                            onSelectServiceDay = onSelectServiceDay,
+                            onSelectScheduleLine = onSelectScheduleLine,
+                            onOpenTrip = onOpenTrip,
+                            onResetFilter = { onSelectFilter(BusFilter.ALL) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         } else {
@@ -336,7 +613,7 @@ fun MapScreen(
                             onSelectSheetTab = { tab ->
                                 onSelectSheetTab(tab)
                                 if (tab == StopSheetTab.SCHEDULE) {
-                                    ensurePhoneSheetVisible(expand = true)
+                                    ensureStopDetailsVisible(expand = true)
                                 }
                             },
                             onSelectServiceDay = onSelectServiceDay,
@@ -367,7 +644,7 @@ fun MapScreen(
                         onStopClick = { stopId ->
                             searchDropdownOpen = false
                             onSelectStop(stopId)
-                            ensurePhoneSheetVisible()
+                            ensureStopDetailsVisible()
                         },
                         onBusClick = { busId ->
                             searchDropdownOpen = false
@@ -413,7 +690,7 @@ fun MapScreen(
                             hazeState = hazeState,
                             onClick = {
                                 onRecenter()
-                                ensurePhoneSheetVisible()
+                                ensureStopDetailsVisible()
                             },
                         )
                     }
@@ -437,7 +714,7 @@ fun MapScreen(
                                         tier = HazeTier.REGULAR,
                                         shape = CircleShape,
                                     )
-                                    .clickable(role = Role.Button) { ensurePhoneSheetVisible() }
+                                    .clickable(role = Role.Button) { ensureStopDetailsVisible() }
                                     .semantics {
                                         contentDescription = "Mostra dettagli fermata ${selectedStop.name}"
                                     }
@@ -468,12 +745,12 @@ fun MapScreen(
         // 2. FLOATING TOP OVERLAY: Search capsule + Results + Shape-morphing Filter Chips
         // Placed above the scaffold so the search dropdown cleanly overlays an expanded sheet.
         val overlayStartPad = if (isAdaptive) navRailWidth + 12.dp else 12.dp
-        val overlayEndPad = if (isAdaptive) sidePaneWidth + 12.dp else 12.dp
+        val overlayEndPad = if (isAdaptive) topOverlayRightClearance + 12.dp else 12.dp
 
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .fillMaxWidth()
+                .then(if (isAdaptive) Modifier.widthIn(max = 520.dp) else Modifier.fillMaxWidth())
                 .padding(
                     start = overlayStartPad,
                     end = overlayEndPad,
@@ -601,7 +878,7 @@ fun MapScreen(
                                     .clickable {
                                         onPickSearchStop(stop.id)
                                         searchDropdownOpen = false
-                                        ensurePhoneSheetVisible()
+                                        ensureStopDetailsVisible()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -645,7 +922,7 @@ fun MapScreen(
                                     .clickable {
                                         onPickSearchLine(line.id)
                                         searchDropdownOpen = false
-                                        ensurePhoneSheetVisible()
+                                        ensureStopDetailsVisible()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -783,11 +1060,13 @@ private fun StopBoardPanel(
     onOpenTrip: (lineId: String, originStopId: String) -> Unit,
     onResetFilter: () -> Unit,
     modifier: Modifier = Modifier,
+    isSideSheetExpanded: Boolean = false,
+    onToggleSideSheetDetent: (() -> Unit)? = null,
+    onClosePane: (() -> Unit)? = null,
 ) {
     val colors = LocalFirenzeColors.current
     val stop = mapState.selectedStop ?: return
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val panelShape = if (isSidePane) RectangleShape else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val panelShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
     Box(
         modifier = modifier.hazeSource(state = hazeState, zIndex = 1f),
@@ -799,8 +1078,7 @@ private fun StopBoardPanel(
                 hazeState = hazeState,
                 tier = HazeTier.REGULAR,
                 shape = panelShape,
-            )
-            .padding(top = if (isSidePane) statusTop + 10.dp else 0.dp),
+            ),
     ) {
         if (!isSidePane && sheetState != null) {
             val dragHandleScope = rememberCoroutineScope()
@@ -847,6 +1125,42 @@ private fun StopBoardPanel(
                     )
                 }
             }
+        } else if (isSidePane && onToggleSideSheetDetent != null) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onToggleSideSheetDetent)
+                        .semantics(mergeDescendants = true) {
+                            if (isSideSheetExpanded) {
+                                collapse("Riduci pannello fermata") {
+                                    onToggleSideSheetDetent()
+                                    true
+                                }
+                            } else {
+                                expand("Espandi pannello fermata") {
+                                    onToggleSideSheetDetent()
+                                    true
+                                }
+                            }
+                            if (onClosePane != null) {
+                                dismiss("Chiudi pannello fermata") {
+                                    onClosePane()
+                                    true
+                                }
+                            }
+                        }
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BottomSheetDefaults.DragHandle(
+                        color = colors.ink.copy(alpha = 0.30f),
+                    )
+                }
+            }
         }
 
         // Stop header + favorite star
@@ -856,7 +1170,7 @@ private fun StopBoardPanel(
                 .padding(
                     start = 18.dp,
                     end = 18.dp,
-                    top = if (isSidePane) 4.dp else 0.dp,
+                    top = 0.dp,
                     bottom = 4.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
@@ -899,6 +1213,19 @@ private fun StopBoardPanel(
                     },
                     tint = if (mapState.isSelectedStopFavorite) colors.favoriteStar else colors.inkSecondary,
                 )
+            }
+
+            if (isSidePane && onClosePane != null) {
+                IconButton(
+                    onClick = onClosePane,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Chiudi pannello fermata",
+                        tint = colors.inkSecondary,
+                    )
+                }
             }
         }
 

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.HorizontalDivider
@@ -80,15 +81,22 @@ fun TripDetailContent(
     val heroColor = parseHexColor(trip.colorHex)
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
+    val sideSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val surfaceModifier = if (isSidePane) {
+        Modifier.hazeFrosted(
+            hazeState = hazeState,
+            tier = HazeTier.REGULAR,
+            shape = sideSheetShape,
+            borderWidth = 1.dp,
+        )
+    } else {
+        Modifier.background(MaterialTheme.colorScheme.background)
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .hazeFrosted(
-                hazeState = hazeState,
-                tier = HazeTier.REGULAR,
-                shape = RectangleShape,
-                borderWidth = if (isSidePane) 1.dp else 0.dp,
-            ),
+            .then(surfaceModifier),
     ) {
         // Bold line-colored Material 3 Expressive Hero Header
         Column(
@@ -98,11 +106,25 @@ fun TripDetailContent(
                 .padding(
                     start = 16.dp,
                     end = 16.dp,
-                    top = statusTop + 10.dp,
+                    top = if (isSidePane) 10.dp else statusTop + 10.dp,
                     bottom = 16.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (isSidePane) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.42f)),
+                    )
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -193,7 +193,11 @@ fun FirenzeBusRoot(
 
         val hazeState = remember { HazeState() }
 
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
             val formFactor = when {
                 foldingFeature?.orientation == FoldingFeature.Orientation.VERTICAL -> FirenzeFormFactor.FOLDABLE
                 maxWidth >= 960.dp -> FirenzeFormFactor.TABLET
@@ -283,7 +287,7 @@ fun FirenzeBusRoot(
                             val trip = tripState.tripDetail ?: tripDetailViewModel.loadTrip(key.lineId, key.originStopId)
                             TripDetailContent(
                                 trip = trip,
-                                hazeState = hazeState,
+                                hazeState = null,
                                 isSidePane = false,
                                 bottomPadding = PaddingValues(bottom = navBottom + 78.dp),
                                 onBack = {
@@ -417,12 +421,13 @@ fun FirenzeBusRoot(
                 )
 
                 // Adaptive Navigation Chrome:
-                // - Phone: Translucent Regular Haze Bottom Navigation Bar
+                // - Phone: Translucent Regular Haze Bottom Navigation Bar (opaque when full-screen detail/list is shown)
                 // - Foldable / Tablet: Translucent Regular Haze Navigation Rail floating over continuous map
+                val isMapCanvasVisible = currentTab == TopLevelTab.MAP && mapBackStack.lastOrNull() is MapNavKey
                 if (isAdaptive) {
                     HazeNavigationRail(
                         currentTab = currentTab,
-                        hazeState = if (currentTab == TopLevelTab.MAP) hazeState else null,
+                        hazeState = if (isMapCanvasVisible) hazeState else null,
                         onSelectTab = { tab ->
                             currentTab = tab
                             if (tab != TopLevelTab.MAP) {
@@ -435,7 +440,7 @@ fun FirenzeBusRoot(
                 } else {
                     HazeBottomNavigationBar(
                         currentTab = currentTab,
-                        hazeState = if (currentTab == TopLevelTab.MAP) hazeState else null,
+                        hazeState = if (isMapCanvasVisible) hazeState else null,
                         onSelectTab = { tab ->
                             currentTab = tab
                             if (tab != TopLevelTab.MAP) {
@@ -463,14 +468,20 @@ private fun HazeBottomNavigationBar(
     val colors = LocalFirenzeColors.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
+    val barBackdrop = if (hazeState != null) {
+        Modifier.hazeFrosted(
+            hazeState = hazeState,
+            tier = HazeTier.THIN,
+            shape = RectangleShape,
+        )
+    } else {
+        Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .hazeFrosted(
-                hazeState = hazeState,
-                tier = HazeTier.THIN,
-                shape = RectangleShape,
-            )
+            .then(barBackdrop)
             .padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = navBottom + 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,

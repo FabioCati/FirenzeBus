@@ -1261,6 +1261,68 @@ class ToscanaGtfsRtTest {
         assertFalse(repo.isScheduleLoading("SMN"))
     }
 
+    @Test
+    fun tripDetailAdvancesPastStaleGpsSequenceAndAvoidsRawStopIdDestination() = runBlocking {
+        val nowEpoch = 1_750_000_600L // 16:08
+        // Route 475 = Linea 28 ("T1 piazza Dalmazia - Sesto Fiorentino Volpaia")
+        // Vehicle reports stale currentStopSequence = 1 (4 min in the past), and last stop "999999" is outside catalog.
+        val vpBytes = buildFeedMessage(
+            timestamp = nowEpoch - 240L,
+            entities = listOf(
+                buildVehicleEntity(
+                    id = "veh-28",
+                    tripId = "trip-28-stale",
+                    routeId = "475",
+                    lat = 43.7880f,
+                    lon = 11.2400f,
+                    stopId = "139816",
+                    currentStopSeq = 1,
+                )
+            ),
+        )
+        val tuBytes = buildFeedMessage(
+            timestamp = nowEpoch,
+            entities = listOf(
+                buildTripUpdateEntity(
+                    id = "tu-28",
+                    tripId = "trip-28-stale",
+                    routeId = "475",
+                    delaySeconds = 360,
+                    stops = listOf(
+                        Triple(1, "139816", Pair(360, nowEpoch - 240L)), // 4m ago -> PASSED
+                        Triple(2, "139521", Pair(360, nowEpoch - 60L)),  // 1m ago -> PASSED
+                        Triple(3, "134512", Pair(300, nowEpoch + 30L)),  // right now -> CURRENT
+                        Triple(4, "999999", Pair(180, nowEpoch + 600L)), // unknown terminus -> UPCOMING
+                    ),
+                )
+            ),
+        )
+
+        val fakeHttp = object : BinaryHttpClient {
+            override suspend fun getBytes(url: String): ByteArray = when (url) {
+                ToscanaGtfsRtTransitRepository.VEHICLE_POSITIONS_URL -> vpBytes
+                ToscanaGtfsRtTransitRepository.TRIP_UPDATES_URL -> tuBytes
+                else -> ByteArray(0)
+            }
+        }
+
+        val repo = ToscanaGtfsRtTransitRepository(
+            httpClient = fakeHttp,
+            epochSecondsProvider = { nowEpoch },
+            minutesOfDayProvider = { epoch -> 968 + ((epoch - nowEpoch) / 60L).toInt() }, // 16:08
+            autoPoll = false,
+        )
+
+        assertTrue(repo.refreshNow())
+        val detail = repo.getTripDetail("28", "134512")
+
+        assertEquals("Sesto Fiorentino Volpaia", detail.destination)
+        assertEquals(com.fabiocati.firenzebus.shared.domain.model.TripStopState.PASSED, detail.stops[0].state)
+        assertEquals(com.fabiocati.firenzebus.shared.domain.model.TripStopState.PASSED, detail.stops[1].state)
+        assertEquals(com.fabiocati.firenzebus.shared.domain.model.TripStopState.CURRENT, detail.stops[2].state)
+        assertEquals(com.fabiocati.firenzebus.shared.domain.model.TripStopState.UPCOMING, detail.stops[3].state)
+    }
+
     private class InMemoryKeyValueStorage : KeyValueStorage {
         private val strings = MutableStateFlow<Map<String, String>>(emptyMap())
         private val sets = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
