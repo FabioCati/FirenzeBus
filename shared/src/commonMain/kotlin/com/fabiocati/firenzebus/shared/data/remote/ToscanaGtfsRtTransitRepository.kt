@@ -2,6 +2,7 @@ package com.fabiocati.firenzebus.shared.data.remote
 
 import com.fabiocati.firenzebus.shared.data.mock.FlorenceMockTransitRepository
 import com.fabiocati.firenzebus.shared.data.mock.FlorenceSeedData
+import com.fabiocati.firenzebus.shared.data.storage.KeyValueStorage
 import com.fabiocati.firenzebus.shared.domain.model.Arrival
 import com.fabiocati.firenzebus.shared.domain.model.BusFilter
 import com.fabiocati.firenzebus.shared.domain.model.BusMotionTrack
@@ -55,6 +56,8 @@ class ToscanaGtfsRtTransitRepository(
     private val minutesOfDayProvider: (Long) -> Int = ::epochSecondsToFlorenceMinutesOfDay,
     autoPoll: Boolean = true,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    storage: KeyValueStorage? = null,
+    schedulesBaseUrl: String = StopScheduleStore.DEFAULT_SCHEDULES_BASE_URL,
 ) : TransitRepository {
 
     companion object {
@@ -122,6 +125,12 @@ class ToscanaGtfsRtTransitRepository(
     private val _cache = MutableStateFlow(RealtimeCache())
     private val _liveBuses = MutableStateFlow(FlorenceSeedData.initialBuses())
     private val _feedFreshness = MutableStateFlow(FeedFreshness(isLive = false))
+    private val scheduleStore = StopScheduleStore(
+        httpClient = httpClient,
+        storage = storage,
+        baseUrl = schedulesBaseUrl,
+        epochSecondsProvider = epochSecondsProvider,
+    )
 
     // CPU optimization: byte-equality deduplication skips redundant protobuf decoding
     private var lastVpBytes: ByteArray? = null
@@ -200,14 +209,24 @@ class ToscanaGtfsRtTransitRepository(
 
     override fun observeFeedFreshness(): StateFlow<FeedFreshness> = _feedFreshness.asStateFlow()
 
+    override fun observeScheduleRevision(): StateFlow<Int> = scheduleStore.revision
+
+    override fun isScheduleLoading(stopId: String): Boolean = scheduleStore.isLoading(stopId)
+
+    override suspend fun ensureStopScheduleLoaded(stopId: String) {
+        scheduleStore.ensureLoaded(stopId)
+    }
+
     override fun observeArrivalsForStop(stopId: String, filter: BusFilter): Flow<List<Arrival>> =
         combine(_liveBuses, _cache) { _, _ -> getArrivalsForStop(stopId, filter) }
 
     override fun getStop(stopId: String): Stop? {
         val base = allStopsById[stopId] ?: return null
-        val liveLines = _cache.value.linesByStopId[stopId]
-        return if (!liveLines.isNullOrEmpty()) {
-            base.copy(lineIds = (base.lineIds + liveLines).distinct())
+        val liveLines = _cache.value.linesByStopId[stopId].orEmpty()
+        val remoteLines = scheduleStore.getCached(stopId)?.allLineIds().orEmpty()
+        return if (liveLines.isNotEmpty() || remoteLines.isNotEmpty()) {
+            val merged = (base.lineIds + liveLines + remoteLines).distinct()
+            base.copy(lineIds = sortLineIds(merged))
         } else {
             base
         }
@@ -1446,9 +1465,20 @@ class ToscanaGtfsRtTransitRepository(
 
     override fun getDaySchedule(stopId: String, lineFilter: String?, serviceDay: ServiceDay): DaySchedule {
         val cache = _cache.value
+        val remotePayload = scheduleStore.getCached(stopId)
+        if (remotePayload != null) {
+            return buildDayScheduleFromRemotePayload(
+                stopId = stopId,
+                payload = remotePayload,
+                lineFilter = lineFilter,
+                serviceDay = serviceDay,
+                cache = cache,
+            )
+        }
+
         val isHubStop = stopId in seedStopsById
 
-        // For individual GTFS stops, build schedule directly from their real GTFS-RT trip updates
+        // For individual GTFS stops without a downloaded static schedule yet, fall back to live GTFS-RT trip updates
         if (!isHubStop) {
             return buildLiveScheduleForGtfsStop(stopId, lineFilter, cache)
         }
@@ -1495,6 +1525,150 @@ class ToscanaGtfsRtTransitRepository(
             currentHour = nowHour,
         )
     }
+
+    private fun buildDayScheduleFromRemotePayload(
+        stopId: String,
+        payload: RemoteStopSchedulePayload,
+        lineFilter: String?,
+        serviceDay: ServiceDay,
+        cache: RealtimeCache,
+    ): DaySchedule {
+        val now = epochSecondsProvider()
+        val nowMin = minutesOfDayProvider(now)
+        val nowHour = (nowMin / 60) % 24
+        val isHubStop = stopId in seedStopsById
+
+        // Build per-stop exact live delay matches (lineId -> list of (scheduledMin, delayMin))
+        val liveStopDelaysByLine = mutableMapOf<String, MutableList<Pair<Int, Int>>>()
+        if (cache.hasLiveData) {
+            for (tu in cache.tripUpdates) {
+                val routeMeta = FlorenceGtfsCatalog.routesByGtfsId[tu.trip.routeId] ?: continue
+                for (stu in tu.stopTimeUpdates) {
+                    if (stu.scheduleRelationship == 1) continue
+                    val matchesStop = if (isHubStop) {
+                        stu.stopId == stopId || FlorenceGtfsCatalog.stopsByGtfsId[stu.stopId]?.hubStopId == stopId
+                    } else {
+                        stu.stopId == stopId
+                    }
+                    if (!matchesStop) continue
+                    val estEpoch = stu.effectiveTimeSeconds ?: continue
+                    val delaySec = stu.effectiveDelaySeconds ?: tu.delaySeconds ?: 0
+                    val delayMin = (delaySec / 60.0).roundToInt()
+                    val schedMin = minutesOfDayProvider(estEpoch - delaySec)
+                    liveStopDelaysByLine.getOrPut(routeMeta.shortName) { mutableListOf() }
+                        .add(schedMin to delayMin)
+                }
+            }
+        }
+
+        val liveDelayByLine = if (cache.hasLiveData) {
+            _liveBuses.value
+                .groupBy { it.lineId }
+                .mapValues { (_, list) -> list.map { it.delayMinutes }.average().roundToInt() }
+        } else {
+            emptyMap()
+        }
+
+        fun resolveLiveDelay(lineId: String, schedMin: Int): Int {
+            val stopCandidates = liveStopDelaysByLine[lineId]
+            if (!stopCandidates.isNullOrEmpty()) {
+                val exact = stopCandidates.minByOrNull { (tuSchedMin, _) -> abs(tuSchedMin - schedMin) }
+                if (exact != null && abs(exact.first - schedMin) <= 3) {
+                    return exact.second
+                }
+            }
+            return liveDelayByLine[lineId] ?: 0
+        }
+
+        val departuresByLine = payload.departuresFor(serviceDay)
+        val rawSlots = ArrayList<ScheduleSlot>(256)
+
+        for ((lineId, minutes) in departuresByLine) {
+            if (!lineFilter.isNullOrBlank() && lineFilter != "all" && lineId != lineFilter) continue
+            val seedLine = seedLinesById[lineId]
+            val routeMeta = FlorenceGtfsCatalog.routesByShortName[lineId]
+            if (seedLine == null && routeMeta != null) {
+                ensureDynamicLine(routeMeta)
+            }
+            val colorHex = seedLine?.colorHex
+                ?: routeMeta?.colorHex
+                ?: getLine(lineId)?.colorHex
+                ?: "#0A58CA"
+
+            for (schedMin in minutes) {
+                if (schedMin !in 0..1439) continue
+                val hour = (schedMin / 60) % 24
+                val minute = schedMin % 60
+                val isPast = schedMin < nowMin
+                val isLiveWindow = cache.hasLiveData && schedMin in nowMin..(nowMin + 35)
+                val liveDelay = if (isLiveWindow) resolveLiveDelay(lineId, schedMin) else 0
+                rawSlots += ScheduleSlot(
+                    totalMinutes = schedMin,
+                    hour = hour,
+                    minute = minute,
+                    timeText = PunctualityFormatter.formatMinutesOfDay(schedMin),
+                    minuteText = minute.toString().padStart(2, '0'),
+                    lineId = lineId,
+                    colorHex = colorHex,
+                    isPast = isPast,
+                    isNext = false,
+                    isLiveWindow = isLiveWindow,
+                    delayMinutes = liveDelay,
+                )
+            }
+        }
+
+        val sorted = rawSlots
+            .sortedWith(compareBy<ScheduleSlot>({ it.totalMinutes }, { it.lineId }))
+            .distinctBy { "${it.lineId}|${it.totalMinutes}" }
+
+        var nextMarked = false
+        val marked = sorted.map { slot ->
+            val isNext = !slot.isPast && !nextMarked
+            if (isNext) nextMarked = true
+            slot.copy(isNext = isNext)
+        }
+
+        val groups = marked
+            .groupBy { it.hour }
+            .entries
+            .sortedBy { it.key }
+            .map { (hour, slots) ->
+                val period = when {
+                    hour < 12 -> DayPeriod.MORNING
+                    hour < 18 -> DayPeriod.AFTERNOON
+                    else -> DayPeriod.EVENING
+                }
+                ScheduleHourGroup(
+                    hour = hour,
+                    hourText = "${hour.toString().padStart(2, '0')}:00",
+                    isCurrentHour = hour == nowHour,
+                    isPastHour = hour < nowHour,
+                    period = period,
+                    slots = slots,
+                )
+            }
+
+        return DaySchedule(
+            stopId = stopId,
+            filteredLineIds = sortLineIds(marked.map { it.lineId }.distinct()),
+            hours = groups,
+            totalTrips = marked.size,
+            firstTime = marked.firstOrNull()?.timeText ?: "--:--",
+            lastTime = marked.lastOrNull()?.timeText ?: "--:--",
+            currentClockText = PunctualityFormatter.formatMinutesOfDay(nowMin),
+            currentHour = nowHour,
+        )
+    }
+
+    private fun sortLineIds(lineIds: List<String>): List<String> =
+        lineIds.sortedWith(
+            compareBy<String>(
+                { it.firstOrNull()?.isDigit() != true },
+                { it.takeWhile { ch -> ch.isDigit() }.toIntOrNull() ?: Int.MAX_VALUE },
+                { it },
+            )
+        )
 
     private fun buildLiveScheduleForGtfsStop(
         stopId: String,

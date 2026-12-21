@@ -4,8 +4,13 @@ import com.fabiocati.firenzebus.shared.data.remote.BinaryHttpClient
 import com.fabiocati.firenzebus.shared.data.remote.FlorenceGtfsCatalog
 import com.fabiocati.firenzebus.shared.data.remote.GtfsRtDecoder
 import com.fabiocati.firenzebus.shared.data.remote.ToscanaGtfsRtTransitRepository
+import com.fabiocati.firenzebus.shared.data.storage.KeyValueStorage
 import com.fabiocati.firenzebus.shared.domain.model.BusFilter
 import com.fabiocati.firenzebus.shared.domain.model.PunctualityStatus
+import com.fabiocati.firenzebus.shared.domain.model.ServiceDay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -1086,6 +1091,191 @@ class ToscanaGtfsRtTest {
             backwardJump < 15.0,
             "Overshoot must hold smoothly at prevPt instead of jumping ${overshootGap}m backwards, jumped ${backwardJump}m",
         )
+    }
+
+    @Test
+    fun onDemandScheduleLoadsFullDayForIndividualGtfsStopAndOverlaysLiveDelay() = runBlocking {
+        val nowEpoch = 1_750_000_000L // mapped to 10:00 (600 min)
+        val stopId = "134512" // Pecori Vecchietti (non-hub GTFS stop)
+        val baseUrl = "https://example.test/schedules"
+        val scheduleJson =
+            """{"s":"134512","g":"2026-12-21","w":{"14":[330,605,1380],"C2":[610]},"a":{"14":[360]},"u":{"14":[420]}}"""
+
+        // Live TripUpdate for line 14 (routeId 468) scheduled at 10:05 (+4 min delay -> estimated 10:09)
+        val tuBytes = buildFeedMessage(
+            timestamp = nowEpoch,
+            entities = listOf(
+                buildTripUpdateEntity(
+                    id = "tu-14",
+                    tripId = "trip-14-live",
+                    routeId = "468",
+                    delaySeconds = 240, // +4 min
+                    stops = listOf(
+                        Triple(1, stopId, Pair(240, nowEpoch + 9 * 60L)),
+                    ),
+                )
+            ),
+        )
+
+        var scheduleHttpCalls = 0
+        val fakeHttp = object : BinaryHttpClient {
+            override suspend fun getBytes(url: String): ByteArray = when (url) {
+                ToscanaGtfsRtTransitRepository.TRIP_UPDATES_URL -> tuBytes
+                "$baseUrl/$stopId.json" -> {
+                    scheduleHttpCalls++
+                    scheduleJson.encodeToByteArray()
+                }
+                else -> ByteArray(0)
+            }
+        }
+
+        val repo = ToscanaGtfsRtTransitRepository(
+            httpClient = fakeHttp,
+            epochSecondsProvider = { nowEpoch },
+            minutesOfDayProvider = { epoch -> 600 + ((epoch - nowEpoch) / 60L).toInt() },
+            autoPoll = false,
+            schedulesBaseUrl = baseUrl,
+        )
+
+        assertTrue(repo.refreshNow())
+        repo.ensureStopScheduleLoaded(stopId)
+        assertEquals(1, scheduleHttpCalls)
+
+        // Second call hits in-memory cache with 0 extra HTTP requests
+        repo.ensureStopScheduleLoaded(stopId)
+        assertEquals(1, scheduleHttpCalls)
+
+        val enrichedStop = assertNotNull(repo.getStop(stopId))
+        assertEquals(listOf("14", "C2"), enrichedStop.lineIds)
+
+        val weekday = repo.getDaySchedule(stopId, lineFilter = null, serviceDay = ServiceDay.WEEKDAY)
+        assertEquals(4, weekday.totalTrips)
+        assertEquals("05:30", weekday.firstTime)
+        assertEquals("23:00", weekday.lastTime)
+
+        val allSlots = weekday.hours.flatMap { it.slots }
+        val liveSlot = allSlots.first { it.lineId == "14" && it.totalMinutes == 605 }
+        assertTrue(liveSlot.isLiveWindow)
+        assertTrue(liveSlot.isNext)
+        assertEquals(4, liveSlot.delayMinutes)
+
+        val nightSlot = allSlots.first { it.lineId == "14" && it.totalMinutes == 1380 }
+        assertFalse(nightSlot.isLiveWindow)
+        assertEquals(0, nightSlot.delayMinutes)
+
+        val filteredC2 = repo.getDaySchedule(stopId, lineFilter = "C2", serviceDay = ServiceDay.WEEKDAY)
+        assertEquals(1, filteredC2.totalTrips)
+        assertEquals("10:10", filteredC2.firstTime)
+
+        val saturday = repo.getDaySchedule(stopId, lineFilter = null, serviceDay = ServiceDay.SATURDAY)
+        assertEquals(1, saturday.totalTrips)
+        assertEquals("06:00", saturday.firstTime)
+
+        val sunday = repo.getDaySchedule(stopId, lineFilter = null, serviceDay = ServiceDay.SUNDAY)
+        assertEquals(1, sunday.totalTrips)
+        assertEquals("07:00", sunday.firstTime)
+    }
+
+    @Test
+    fun onDemandSchedulePersistsToDiskLruCacheAcrossRepositoryInstances() = runBlocking {
+        val nowEpoch = 1_750_000_000L
+        val baseUrl = "https://example.test/schedules"
+        val smnJson = """{"s":"SMN","g":"2026-12-21","w":{"6":[360,390],"14":[405]},"a":{"6":[420]},"u":{"6":[480]}}"""
+
+        val fakeStorage = InMemoryKeyValueStorage()
+        var fetchCalls = 0
+
+        val onlineHttp = object : BinaryHttpClient {
+            override suspend fun getBytes(url: String): ByteArray = when (url) {
+                "$baseUrl/SMN.json" -> {
+                    fetchCalls++
+                    smnJson.encodeToByteArray()
+                }
+                else -> ByteArray(0)
+            }
+        }
+
+        val firstRepo = ToscanaGtfsRtTransitRepository(
+            httpClient = onlineHttp,
+            epochSecondsProvider = { nowEpoch },
+            minutesOfDayProvider = { 600 },
+            autoPoll = false,
+            storage = fakeStorage,
+            schedulesBaseUrl = baseUrl,
+        )
+        firstRepo.ensureStopScheduleLoaded("SMN")
+        assertEquals(1, fetchCalls)
+        assertEquals(3, firstRepo.getDaySchedule("SMN", null, ServiceDay.WEEKDAY).totalTrips)
+
+        // Second repository starts cold (empty memory) and offline, reading from disk LRU cache
+        val offlineHttp = object : BinaryHttpClient {
+            override suspend fun getBytes(url: String): ByteArray {
+                throw RuntimeException("Offline")
+            }
+        }
+        val secondRepo = ToscanaGtfsRtTransitRepository(
+            httpClient = offlineHttp,
+            epochSecondsProvider = { nowEpoch + 60L },
+            minutesOfDayProvider = { 601 },
+            autoPoll = false,
+            storage = fakeStorage,
+            schedulesBaseUrl = baseUrl,
+        )
+        secondRepo.ensureStopScheduleLoaded("SMN")
+
+        val restored = secondRepo.getDaySchedule("SMN", null, ServiceDay.WEEKDAY)
+        assertEquals(3, restored.totalTrips)
+        assertEquals("06:00", restored.firstTime)
+        assertEquals("06:45", restored.lastTime)
+    }
+
+    @Test
+    fun onDemandScheduleFallsBackGracefullyAndThrottlesRetriesOnFailure() = runBlocking {
+        var nowEpoch = 1_750_000_000L
+        val baseUrl = "https://example.test/schedules"
+        var attempts = 0
+
+        val failingHttp = object : BinaryHttpClient {
+            override suspend fun getBytes(url: String): ByteArray {
+                if (url.startsWith(baseUrl)) attempts++
+                throw RuntimeException("404 Not Found")
+            }
+        }
+
+        val repo = ToscanaGtfsRtTransitRepository(
+            httpClient = failingHttp,
+            epochSecondsProvider = { nowEpoch },
+            minutesOfDayProvider = { 600 },
+            autoPoll = false,
+            schedulesBaseUrl = baseUrl,
+        )
+
+        repo.ensureStopScheduleLoaded("SMN")
+        assertEquals(1, attempts)
+        // Within 60s cooldown, repeated calls do not spam HTTP
+        nowEpoch += 15L
+        repo.ensureStopScheduleLoaded("SMN")
+        assertEquals(1, attempts)
+        // Hub stop still falls back cleanly to offline seed timetable
+        assertTrue(repo.getDaySchedule("SMN", null, ServiceDay.WEEKDAY).totalTrips > 0)
+        assertFalse(repo.isScheduleLoading("SMN"))
+    }
+
+    private class InMemoryKeyValueStorage : KeyValueStorage {
+        private val strings = MutableStateFlow<Map<String, String>>(emptyMap())
+        private val sets = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+
+        override fun observeString(key: String): Flow<String?> = strings.map { it[key] }
+        override suspend fun getString(key: String): String? = strings.value[key]
+        override suspend fun putString(key: String, value: String) {
+            strings.value = strings.value + (key to value)
+        }
+
+        override fun observeStringSet(key: String): Flow<Set<String>?> = sets.map { it[key] }
+        override suspend fun getStringSet(key: String): Set<String>? = sets.value[key]
+        override suspend fun putStringSet(key: String, values: Set<String>) {
+            sets.value = sets.value + (key to values)
+        }
     }
 
     // ---- Tiny protobuf test builders ----

@@ -53,6 +53,7 @@ class FlorenceMockTransitRepository(
 
     private val _liveBuses = MutableStateFlow(FlorenceSeedData.initialBuses())
     private val _feedFreshness = MutableStateFlow(FeedFreshness(isLive = false))
+    private val _scheduleRevision = MutableStateFlow(0)
 
     init {
         if (enableLiveSimulation) {
@@ -72,6 +73,12 @@ class FlorenceMockTransitRepository(
     override fun observeLiveBuses(): StateFlow<List<LiveBus>> = _liveBuses.asStateFlow()
 
     override fun observeFeedFreshness(): StateFlow<FeedFreshness> = _feedFreshness.asStateFlow()
+
+    override fun observeScheduleRevision(): StateFlow<Int> = _scheduleRevision.asStateFlow()
+
+    override fun isScheduleLoading(stopId: String): Boolean = false
+
+    override suspend fun ensureStopScheduleLoaded(stopId: String) = Unit
 
     override fun observeArrivalsForStop(stopId: String, filter: BusFilter): Flow<List<Arrival>> =
         _liveBuses.map { buses -> computeArrivals(stopId, filter, buses) }

@@ -1,0 +1,63 @@
+name: Update Florence Schedules
+
+on:
+  schedule:
+    # Daily at 05:15 UTC (06:15 CET / 07:15 CEST), after Regione Toscana nightly GTFS build
+    - cron: "15 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate Florence per-stop schedules from official GTFS
+        run: |
+          python3 scripts/build_florence_schedules.py --out-dir site/schedules
+          touch site/.nojekyll
+          cat << 'EOF' > site/index.html
+          <!doctype html>
+          <html lang="it">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>FirenzeBus Static Schedules</title>
+          </head>
+          <body>
+            <h1>FirenzeBus Static Schedules</h1>
+            <p>Orari giornalieri per fermata (Autolinee Toscane Firenze urbano - UFI), rigenerati ogni giorno dai dati ufficiali GTFS Regione Toscana.</p>
+            <p><a href="schedules/manifest.json">manifest.json</a></p>
+          </body>
+          </html>
+          EOF
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

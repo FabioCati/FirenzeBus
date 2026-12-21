@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -91,7 +92,7 @@ fun StopScheduleContent(
         return 0
     }
 
-    LaunchedEffect(stop.id, state.selectedLineFilter, state.serviceDay) {
+    LaunchedEffect(stop.id, state.selectedLineFilter, state.serviceDay, state.isLoadingSchedule) {
         val targetIdx = findNowItemIndex()
         if (targetIdx > 0) {
             listState.scrollToItem(targetIdx)
@@ -192,23 +193,41 @@ fun StopScheduleContent(
             }
         }
 
-        // Summary line: X linee · Y corse | 05:30 – 23:55
+        // Summary line: X linee · Y corse | 05:30 – 23:55 (with subtle spinner while loading full timetable)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            val prefix = if (state.selectedLineFilter == null) {
-                "${stop.lineIds.size} linee"
-            } else {
-                "Linea ${state.selectedLineFilter}"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (state.isLoadingSchedule) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.6.dp,
+                        color = colors.petrolFg,
+                    )
+                }
+                val prefix = if (state.selectedLineFilter == null) {
+                    "${stop.lineIds.size} linee"
+                } else {
+                    "Linea ${state.selectedLineFilter}"
+                }
+                val summaryText = if (state.isLoadingSchedule && schedule.totalTrips == 0) {
+                    "Caricamento orario completo…"
+                } else {
+                    "$prefix · ${schedule.totalTrips} corse"
+                }
+                Text(
+                    text = summaryText,
+                    color = colors.inkSecondary,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                )
             }
-            Text(
-                text = "$prefix · ${schedule.totalTrips} corse",
-                color = colors.inkSecondary,
-                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-            )
             Text(
                 text = "${schedule.firstTime} – ${schedule.lastTime}",
                 color = colors.inkSecondary,

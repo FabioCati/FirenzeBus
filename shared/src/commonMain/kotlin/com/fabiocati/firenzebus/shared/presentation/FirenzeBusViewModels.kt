@@ -103,7 +103,8 @@ class MapViewModel(
         observeLiveMap(),
         session.state,
         favoritesRepository.favoriteStopIds,
-    ) { snapshot, sess, favorites ->
+        transitRepository.observeScheduleRevision(),
+    ) { snapshot, sess, favorites, _ ->
         val selectedStop = transitRepository.getStop(sess.selectedStopId) ?: snapshot.stops.firstOrNull()
         val stopId = selectedStop?.id ?: sess.selectedStopId
         val arrivals = transitRepository.getArrivalsForStop(stopId, sess.busFilter)
@@ -230,6 +231,7 @@ data class ScheduleUiState(
     val serviceDay: ServiceDay = ServiceDay.WEEKDAY,
     val daySchedule: DaySchedule? = null,
     val availableLines: List<TransitLine> = emptyList(),
+    val isLoadingSchedule: Boolean = false,
 )
 
 class ScheduleViewModel(
@@ -238,10 +240,25 @@ class ScheduleViewModel(
     private val session: SharedTransitSession,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) {
+    init {
+        // On-demand per-stop full-day timetable download whenever the selected stop changes.
+        scope.launch {
+            session.state
+                .map { it.selectedStopId }
+                .distinctUntilChanged()
+                .collect { stopId ->
+                    if (stopId.isNotBlank()) {
+                        scope.launch { transitRepository.ensureStopScheduleLoaded(stopId) }
+                    }
+                }
+        }
+    }
+
     val uiState: StateFlow<ScheduleUiState> = combine(
         session.state,
         transitRepository.observeLiveBuses(),
-    ) { sess, _ ->
+        transitRepository.observeScheduleRevision(),
+    ) { sess, _, _ ->
         val stop = transitRepository.getStop(sess.selectedStopId) ?: transitRepository.stops.firstOrNull()
         val validLineFilter = if (stop != null && sess.scheduleLineFilter in stop.lineIds) {
             sess.scheduleLineFilter
@@ -252,6 +269,7 @@ class ScheduleViewModel(
             getDaySchedule(it.id, validLineFilter, sess.scheduleServiceDay)
         }
         val availableLines = stop?.lineIds?.mapNotNull { transitRepository.getLine(it) }.orEmpty()
+        val isLoading = stop != null && transitRepository.isScheduleLoading(stop.id)
 
         ScheduleUiState(
             stop = stop,
@@ -259,6 +277,7 @@ class ScheduleViewModel(
             serviceDay = sess.scheduleServiceDay,
             daySchedule = schedule,
             availableLines = availableLines,
+            isLoadingSchedule = isLoading,
         )
     }.stateIn(scope, SharingStarted.Eagerly, ScheduleUiState())
 

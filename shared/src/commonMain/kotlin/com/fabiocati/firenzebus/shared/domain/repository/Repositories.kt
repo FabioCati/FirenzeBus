@@ -29,6 +29,9 @@ interface TransitRepository {
 
     fun observeLiveBuses(): StateFlow<List<LiveBus>>
     fun observeFeedFreshness(): StateFlow<FeedFreshness>
+    fun observeScheduleRevision(): StateFlow<Int>
+    fun isScheduleLoading(stopId: String): Boolean
+    suspend fun ensureStopScheduleLoaded(stopId: String)
     fun observeArrivalsForStop(stopId: String, filter: BusFilter): Flow<List<Arrival>>
     fun getArrivalsForStop(stopId: String, filter: BusFilter): List<Arrival>
     fun getDaySchedule(stopId: String, lineFilter: String?, serviceDay: ServiceDay): DaySchedule

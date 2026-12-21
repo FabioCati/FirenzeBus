@@ -96,11 +96,24 @@ struct StopScheduleView: View {
                 }
 
                 if let schedule = state.daySchedule {
-                    // Compact summary line
-                    Text("\(schedule.totalTrips) corse · prima \(schedule.firstTime) · ultima \(schedule.lastTime)")
-                        .font(.system(size: 12, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(tokens.secondaryText)
+                    // Compact summary line with subtle loading indicator during on-demand fetch
+                    HStack(spacing: 6) {
+                        if state.isLoadingSchedule {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(tokens.tint)
+                        }
+                        if state.isLoadingSchedule && schedule.totalTrips == 0 {
+                            Text("Caricamento orario completo…")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(tokens.secondaryText)
+                        } else {
+                            Text("\(schedule.totalTrips) corse · prima \(schedule.firstTime) · ultima \(schedule.lastTime)")
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(tokens.secondaryText)
+                        }
+                    }
 
                     // Grouped by DayPeriod
                     let periods = DayPeriod.allCases

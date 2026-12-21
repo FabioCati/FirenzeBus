@@ -33,6 +33,7 @@ val sharedTransitModule: Module = module {
         ToscanaGtfsRtTransitRepository(
             httpClient = get(),
             fallback = FlorenceMockTransitRepository(enableLiveSimulation = false),
+            storage = get(),
         )
     }
     single<FavoritesRepository> { LocalFavoritesRepository(storage = get()) }
