@@ -1,8 +1,12 @@
 package com.fabiocati.firenzebus.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +15,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -39,20 +43,28 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberBottomSheetScaffoldState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,13 +73,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.fabiocati.firenzebus.shared.domain.model.BusFilter
 import com.fabiocati.firenzebus.shared.domain.model.GeoDistance
@@ -87,7 +104,10 @@ import com.fabiocati.firenzebus.ui.theme.LocalFirenzeColors
 import com.fabiocati.firenzebus.ui.theme.hazeFrosted
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MapScreen(
     mapState: MapUiState,
@@ -119,29 +139,63 @@ fun MapScreen(
     val isAdaptive = formFactor != FirenzeFormFactor.PHONE
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val coroutineScope = rememberCoroutineScope()
 
-    // Phone sheet expansion state: 0 = compact, 1 = default, 2 = expanded (preserved across config changes)
-    var sheetDetent by rememberSaveable { mutableIntStateOf(1) }
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.PartiallyExpanded,
+        enabledValues = setOf(
+            SheetValue.Hidden,
+            SheetValue.PartiallyExpanded,
+            SheetValue.Expanded,
+        ),
+    )
+    val scaffoldState = rememberBottomSheetScaffoldState(bottomSheetState = sheetState)
     var searchDropdownOpen by rememberSaveable { mutableStateOf(false) }
+
+    fun ensurePhoneSheetVisible(expand: Boolean = false) {
+        if (isAdaptive) return
+        coroutineScope.launch {
+            if (expand) {
+                sheetState.expand()
+            } else if (sheetState.currentValue == SheetValue.Hidden || sheetState.targetValue == SheetValue.Hidden) {
+                sheetState.partialExpand()
+            }
+        }
+    }
+
+    BackHandler(enabled = searchDropdownOpen) {
+        searchDropdownOpen = false
+    }
+
+    BackHandler(enabled = !isAdaptive && !searchDropdownOpen && sheetState.currentValue == SheetValue.Expanded) {
+        coroutineScope.launch { sheetState.partialExpand() }
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val totalWidth = maxWidth
+        val totalHeight = maxHeight
         val navRailWidth = if (isAdaptive) 80.dp else 0.dp
         val sidePaneWidth = when (formFactor) {
             FirenzeFormFactor.PHONE -> 0.dp
             FirenzeFormFactor.FOLDABLE -> ((totalWidth - hingeWidthDp) / 2f).coerceIn(320.dp, 420.dp)
             FirenzeFormFactor.TABLET -> 368.dp
         }
-        val effectivePhoneDetent = if (mapState.sheetTab == StopSheetTab.SCHEDULE && sheetDetent == 1) 2 else sheetDetent
-        val phoneSheetFraction by animateFloatAsState(
-            targetValue = when (effectivePhoneDetent) {
-                0 -> 0.34f
-                2 -> 0.72f
-                else -> 0.54f
-            },
-            label = "sheetFraction",
-        )
-        val phoneSheetHeightDp = maxHeight * phoneSheetFraction
+
+        val bottomNavBarHeight = navBottom + 76.dp
+        val topOverlayClearance = statusTop + 112.dp
+        val maxExpandedHeight = (maxHeight - topOverlayClearance).coerceAtLeast(maxHeight * 0.65f)
+        val phonePeekHeight = (maxHeight * 0.50f)
+            .coerceAtMost((maxExpandedHeight - 64.dp).coerceAtLeast(bottomNavBarHeight + 96.dp))
+            .coerceAtLeast(bottomNavBarHeight + 96.dp)
+        val phoneExpandedHeight = maxExpandedHeight
+            .coerceAtLeast(phonePeekHeight + 48.dp)
+            .coerceAtMost(maxHeight)
+
+        val phoneMapBottomPadding = when (sheetState.targetValue) {
+            SheetValue.Hidden -> bottomNavBarHeight
+            SheetValue.Expanded -> phoneExpandedHeight * 0.65f
+            SheetValue.PartiallyExpanded -> phonePeekHeight
+        }
         val mapContentPadding = if (isAdaptive) {
             PaddingValues(
                 start = navRailWidth,
@@ -152,37 +206,273 @@ fun MapScreen(
         } else {
             PaddingValues(
                 top = statusTop + 108.dp,
-                bottom = phoneSheetHeightDp,
+                bottom = phoneMapBottomPadding,
             )
         }
 
-        // 1. CONTINUOUS FULL-BLEED MAP BEHIND ALL TRANSLUCENT PANELS (Haze source)
-        FlorenceTransitMap(
-            stops = mapState.stops,
-            lines = mapState.lines,
-            buses = mapState.buses,
-            selectedStopId = mapState.selectedStop?.id,
-            selectedLineId = mapState.selectedLineId,
-            busFilter = mapState.busFilter,
-            recenterTick = mapState.recenterTick,
-            userLocation = mapState.userLocation,
-            cameraFocusTick = mapState.cameraFocusTick,
-            mapContentPadding = mapContentPadding,
-            reducedMotion = reducedMotion,
-            onStopClick = { stopId ->
-                searchDropdownOpen = false
-                onSelectStop(stopId)
-            },
-            onBusClick = { busId ->
-                searchDropdownOpen = false
-                onTapBus(busId)
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .hazeSource(state = hazeState, zIndex = 0f),
-        )
+        if (isAdaptive) {
+            // 1A. ADAPTIVE (Foldable / Tablet): Full-bleed map + right translucent side pane
+            FlorenceTransitMap(
+                stops = mapState.stops,
+                lines = mapState.lines,
+                buses = mapState.buses,
+                selectedStopId = mapState.selectedStop?.id,
+                selectedLineId = mapState.selectedLineId,
+                busFilter = mapState.busFilter,
+                recenterTick = mapState.recenterTick,
+                userLocation = mapState.userLocation,
+                cameraFocusTick = mapState.cameraFocusTick,
+                mapContentPadding = mapContentPadding,
+                reducedMotion = reducedMotion,
+                onStopClick = { stopId ->
+                    searchDropdownOpen = false
+                    onSelectStop(stopId)
+                },
+                onBusClick = { busId ->
+                    searchDropdownOpen = false
+                    onTapBus(busId)
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hazeSource(state = hazeState, zIndex = 0f),
+            )
+
+            // Adaptive: Bus toast bottom-left of map area, Recenter squircle bottom-right of map area
+            if (mapState.toastBus != null && mapState.toastBusLine != null) {
+                BusQuickToast(
+                    bus = mapState.toastBus!!,
+                    line = mapState.toastBusLine!!,
+                    hazeState = hazeState,
+                    onOpenTrip = {
+                        onOpenTrip(
+                            mapState.toastBus!!.lineId,
+                            mapState.selectedStop?.id ?: "SMN",
+                        )
+                    },
+                    onDismiss = onDismissToast,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(
+                            start = navRailWidth + 12.dp,
+                            end = sidePaneWidth + 72.dp,
+                            bottom = navBottom + 14.dp,
+                        ),
+                )
+            }
+
+            SquircleMapFab(
+                icon = Icons.Rounded.MyLocation,
+                contentDescription = "Fermata più vicina alla tua posizione",
+                hazeState = hazeState,
+                onClick = onRecenter,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = sidePaneWidth + 12.dp,
+                        bottom = navBottom + 14.dp,
+                    ),
+            )
+
+            // Foldable / Tablet right translucent Haze pane (Stop Board OR Trip Detail)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(sidePaneWidth)
+                    .fillMaxHeight(),
+            ) {
+                if (activeTripDetail != null) {
+                    TripDetailContent(
+                        trip = activeTripDetail,
+                        hazeState = hazeState,
+                        isSidePane = true,
+                        reducedMotion = reducedMotion,
+                        bottomPadding = PaddingValues(bottom = navBottom + 12.dp),
+                        onBack = onCloseTrip,
+                        onStopClick = { stopId ->
+                            onSelectStop(stopId)
+                            onCloseTrip()
+                        },
+                    )
+                } else {
+                    StopBoardPanel(
+                        mapState = mapState,
+                        scheduleState = scheduleState,
+                        hazeState = hazeState,
+                        isSidePane = true,
+                        reducedMotion = reducedMotion,
+                        bottomContentPadding = PaddingValues(bottom = navBottom + 12.dp),
+                        sheetState = null,
+                        onToggleFavorite = onToggleFavorite,
+                        onSelectSheetTab = onSelectSheetTab,
+                        onSelectServiceDay = onSelectServiceDay,
+                        onSelectScheduleLine = onSelectScheduleLine,
+                        onOpenTrip = onOpenTrip,
+                        onResetFilter = { onSelectFilter(BusFilter.ALL) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        } else {
+            // 1B. PHONE: Official Material 3 BottomSheetScaffold with native drag / fling / nested scroll
+            val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+            BottomSheetScaffold(
+                scaffoldState = scaffoldState,
+                sheetPeekHeight = if (mapState.selectedStop != null) phonePeekHeight else 0.dp,
+                sheetMaxWidth = Dp.Unspecified,
+                sheetShape = sheetShape,
+                sheetContainerColor = Color.Transparent,
+                sheetContentColor = colors.ink,
+                sheetTonalElevation = 0.dp,
+                sheetShadowElevation = 0.dp,
+                sheetDragHandle = null,
+                sheetSwipeEnabled = mapState.selectedStop != null,
+                containerColor = Color.Transparent,
+                sheetContent = {
+                    if (mapState.selectedStop != null) {
+                        StopBoardPanel(
+                            mapState = mapState,
+                            scheduleState = scheduleState,
+                            hazeState = hazeState,
+                            isSidePane = false,
+                            reducedMotion = reducedMotion,
+                            bottomContentPadding = PaddingValues(bottom = navBottom + 80.dp),
+                            sheetState = sheetState,
+                            onToggleFavorite = onToggleFavorite,
+                            onSelectSheetTab = { tab ->
+                                onSelectSheetTab(tab)
+                                if (tab == StopSheetTab.SCHEDULE) {
+                                    ensurePhoneSheetVisible(expand = true)
+                                }
+                            },
+                            onSelectServiceDay = onSelectServiceDay,
+                            onSelectScheduleLine = onSelectScheduleLine,
+                            onOpenTrip = onOpenTrip,
+                            onResetFilter = { onSelectFilter(BusFilter.ALL) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(phoneExpandedHeight),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Continuous full-bleed map behind translucent sheet (Haze source)
+                    FlorenceTransitMap(
+                        stops = mapState.stops,
+                        lines = mapState.lines,
+                        buses = mapState.buses,
+                        selectedStopId = mapState.selectedStop?.id,
+                        selectedLineId = mapState.selectedLineId,
+                        busFilter = mapState.busFilter,
+                        recenterTick = mapState.recenterTick,
+                        userLocation = mapState.userLocation,
+                        cameraFocusTick = mapState.cameraFocusTick,
+                        mapContentPadding = mapContentPadding,
+                        reducedMotion = reducedMotion,
+                        onStopClick = { stopId ->
+                            searchDropdownOpen = false
+                            onSelectStop(stopId)
+                            ensurePhoneSheetVisible()
+                        },
+                        onBusClick = { busId ->
+                            searchDropdownOpen = false
+                            onTapBus(busId)
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .hazeSource(state = hazeState, zIndex = 0f),
+                    )
+
+                    // Phone map controls tracking the bottom sheet offset in real time
+                    val density = LocalDensity.current
+                    val totalHeightPx = with(density) { totalHeight.toPx() }
+                    val peekHeightPx = with(density) { phonePeekHeight.toPx() }
+                    val bottomNavHeightPx = with(density) { bottomNavBarHeight.toPx() }
+                    val fabGapPx = with(density) { 12.dp.toPx() }
+                    val fabColumnHeightPx = with(density) { (48.dp + 8.dp + 48.dp).toPx() }
+                    val minFabBottomY = with(density) { (topOverlayClearance + 12.dp).toPx() } + fabColumnHeightPx
+                    val maxFabBottomY = (totalHeightPx - bottomNavHeightPx - fabGapPx).coerceAtLeast(minFabBottomY)
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp)
+                            .offset {
+                                val sheetTopY = runCatching { sheetState.requireOffset() }
+                                    .getOrElse { totalHeightPx - peekHeightPx }
+                                val desiredBottomY = sheetTopY - fabGapPx
+                                val clampedBottomY = desiredBottomY.coerceIn(minFabBottomY, maxFabBottomY)
+                                IntOffset(x = 0, y = (clampedBottomY - totalHeightPx).roundToInt())
+                            },
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SquircleMapFab(
+                            icon = if (colors.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                            contentDescription = "Cambia tema chiaro o scuro",
+                            hazeState = hazeState,
+                            onClick = onToggleTheme,
+                        )
+                        SquircleMapFab(
+                            icon = Icons.Rounded.MyLocation,
+                            contentDescription = "Fermata più vicina alla tua posizione",
+                            hazeState = hazeState,
+                            onClick = {
+                                onRecenter()
+                                ensurePhoneSheetVisible()
+                            },
+                        )
+                    }
+
+                    // Compact re-open pill when user drags the sheet closed (Hidden)
+                    val selectedStop = mapState.selectedStop
+                    AnimatedVisibility(
+                        visible = (selectedStop != null) && (sheetState.targetValue == SheetValue.Hidden),
+                        enter = fadeIn() + slideInVertically { it / 2 },
+                        exit = fadeOut() + slideOutVertically { it / 2 },
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 12.dp, end = 72.dp, bottom = bottomNavBarHeight + 12.dp),
+                    ) {
+                        if (selectedStop != null) {
+                            Row(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .hazeFrosted(
+                                        hazeState = hazeState,
+                                        tier = HazeTier.REGULAR,
+                                        shape = CircleShape,
+                                    )
+                                    .clickable(role = Role.Button) { ensurePhoneSheetVisible() }
+                                    .semantics {
+                                        contentDescription = "Mostra dettagli fermata ${selectedStop.name}"
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                    contentDescription = null,
+                                    tint = colors.cobalt,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = selectedStop.name,
+                                    color = colors.ink,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // 2. FLOATING TOP OVERLAY: Search capsule + Results + Shape-morphing Filter Chips
+        // Placed above the scaffold so the search dropdown cleanly overlays an expanded sheet.
         val overlayStartPad = if (isAdaptive) navRailWidth + 12.dp else 12.dp
         val overlayEndPad = if (isAdaptive) sidePaneWidth + 12.dp else 12.dp
 
@@ -317,6 +607,7 @@ fun MapScreen(
                                     .clickable {
                                         onPickSearchStop(stop.id)
                                         searchDropdownOpen = false
+                                        ensurePhoneSheetVisible()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -360,6 +651,7 @@ fun MapScreen(
                                     .clickable {
                                         onPickSearchLine(line.id)
                                         searchDropdownOpen = false
+                                        ensurePhoneSheetVisible()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -386,7 +678,7 @@ fun MapScreen(
                 }
             }
 
-            // Shape-Morphing Expressive Filter Chips (8.dp unselected ↔ 999.dp pill selected, Thin Haze)
+            // Shape-Morphing Expressive Filter Chips (10.dp unselected ↔ 24.dp pill selected, Thin Haze)
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -446,138 +738,6 @@ fun MapScreen(
                 )
             }
         }
-
-        // 3. FLOATING MAP CONTROLS (Squircle FABs in Thin Haze)
-        if (isAdaptive) {
-            // Adaptive: Bus toast bottom-left of map area, Recenter squircle bottom-right of map area
-            if (mapState.toastBus != null && mapState.toastBusLine != null) {
-                BusQuickToast(
-                    bus = mapState.toastBus!!,
-                    line = mapState.toastBusLine!!,
-                    hazeState = hazeState,
-                    onOpenTrip = {
-                        onOpenTrip(
-                            mapState.toastBus!!.lineId,
-                            mapState.selectedStop?.id ?: "SMN",
-                        )
-                    },
-                    onDismiss = onDismissToast,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(
-                            start = navRailWidth + 12.dp,
-                            end = sidePaneWidth + 72.dp,
-                            bottom = navBottom + 14.dp,
-                        ),
-                )
-            }
-
-            SquircleMapFab(
-                icon = Icons.Rounded.MyLocation,
-                contentDescription = "Fermata più vicina alla tua posizione",
-                hazeState = hazeState,
-                onClick = onRecenter,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(
-                        end = sidePaneWidth + 12.dp,
-                        bottom = navBottom + 14.dp,
-                    ),
-            )
-        } else {
-            // Phone: Theme toggle + Recenter squircle anchored above stop bottom sheet
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = phoneSheetHeightDp + 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SquircleMapFab(
-                    icon = if (colors.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                    contentDescription = "Cambia tema chiaro o scuro",
-                    hazeState = hazeState,
-                    onClick = onToggleTheme,
-                )
-                SquircleMapFab(
-                    icon = Icons.Rounded.MyLocation,
-                    contentDescription = "Fermata più vicina alla tua posizione",
-                    hazeState = hazeState,
-                    onClick = onRecenter,
-                )
-            }
-
-            // 4A. PHONE BOTTOM SHEET (Regular Haze, rounded top 28.dp)
-            StopBoardPanel(
-                mapState = mapState,
-                scheduleState = scheduleState,
-                hazeState = hazeState,
-                isSidePane = false,
-                reducedMotion = reducedMotion,
-                bottomContentPadding = PaddingValues(bottom = navBottom + 80.dp),
-                onToggleSheetDetent = {
-                    sheetDetent = when (sheetDetent) {
-                        1 -> 2
-                        2 -> 0
-                        else -> 1
-                    }
-                },
-                onToggleFavorite = onToggleFavorite,
-                onSelectSheetTab = { tab ->
-                    onSelectSheetTab(tab)
-                    if (tab == StopSheetTab.SCHEDULE) sheetDetent = 2 else if (sheetDetent == 2) sheetDetent = 1
-                },
-                onSelectServiceDay = onSelectServiceDay,
-                onSelectScheduleLine = onSelectScheduleLine,
-                onOpenTrip = onOpenTrip,
-                onResetFilter = { onSelectFilter(BusFilter.ALL) },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(phoneSheetHeightDp),
-            )
-        }
-
-        // 4B. FOLDABLE / TABLET RIGHT TRANSLUCENT HAZE PANE (Stop Board OR Trip Detail)
-        if (isAdaptive) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(sidePaneWidth)
-                    .fillMaxHeight(),
-            ) {
-                if (activeTripDetail != null) {
-                    TripDetailContent(
-                        trip = activeTripDetail,
-                        hazeState = hazeState,
-                        isSidePane = true,
-                        reducedMotion = reducedMotion,
-                        bottomPadding = PaddingValues(bottom = navBottom + 12.dp),
-                        onBack = onCloseTrip,
-                        onStopClick = { stopId ->
-                            onSelectStop(stopId)
-                            onCloseTrip()
-                        },
-                    )
-                } else {
-                    StopBoardPanel(
-                        mapState = mapState,
-                        scheduleState = scheduleState,
-                        hazeState = hazeState,
-                        isSidePane = true,
-                        reducedMotion = reducedMotion,
-                        bottomContentPadding = PaddingValues(bottom = navBottom + 12.dp),
-                        onToggleSheetDetent = {},
-                        onToggleFavorite = onToggleFavorite,
-                        onSelectSheetTab = onSelectSheetTab,
-                        onSelectServiceDay = onSelectServiceDay,
-                        onSelectScheduleLine = onSelectScheduleLine,
-                        onOpenTrip = onOpenTrip,
-                        onResetFilter = { onSelectFilter(BusFilter.ALL) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -613,6 +773,7 @@ private fun SquircleMapFab(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StopBoardPanel(
     mapState: MapUiState,
@@ -621,7 +782,7 @@ private fun StopBoardPanel(
     isSidePane: Boolean,
     reducedMotion: Boolean,
     bottomContentPadding: PaddingValues,
-    onToggleSheetDetent: () -> Unit,
+    sheetState: SheetState?,
     onToggleFavorite: (String) -> Unit,
     onSelectSheetTab: (StopSheetTab) -> Unit,
     onSelectServiceDay: (com.fabiocati.firenzebus.shared.domain.model.ServiceDay) -> Unit,
@@ -648,22 +809,50 @@ private fun StopBoardPanel(
             )
             .padding(top = if (isSidePane) statusTop + 10.dp else 0.dp),
     ) {
-        if (!isSidePane) {
+        if (!isSidePane && sheetState != null) {
+            val dragHandleScope = rememberCoroutineScope()
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button, onClick = onToggleSheetDetent)
-                    .semantics { contentDescription = "Espandi o riduci pannello fermata" }
-                    .padding(vertical = 9.dp),
+                modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .width(36.dp)
-                        .height(4.dp)
                         .clip(CircleShape)
-                        .background(colors.ink.copy(alpha = 0.30f)),
-                )
+                        .clickable(role = Role.Button) {
+                            dragHandleScope.launch {
+                                when (sheetState.currentValue) {
+                                    SheetValue.Expanded -> sheetState.partialExpand()
+                                    SheetValue.PartiallyExpanded -> sheetState.expand()
+                                    SheetValue.Hidden -> sheetState.partialExpand()
+                                }
+                            }
+                        }
+                        .semantics(mergeDescendants = true) {
+                            if (sheetState.currentValue == SheetValue.PartiallyExpanded) {
+                                expand("Espandi pannello fermata") {
+                                    dragHandleScope.launch { sheetState.expand() }
+                                    true
+                                }
+                            } else if (sheetState.currentValue == SheetValue.Expanded) {
+                                collapse("Riduci pannello fermata") {
+                                    dragHandleScope.launch { sheetState.partialExpand() }
+                                    true
+                                }
+                            }
+                            if (sheetState.currentValue != SheetValue.Hidden) {
+                                dismiss("Chiudi pannello fermata") {
+                                    dragHandleScope.launch { sheetState.hide() }
+                                    true
+                                }
+                            }
+                        }
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BottomSheetDefaults.DragHandle(
+                        color = colors.ink.copy(alpha = 0.30f),
+                    )
+                }
             }
         }
 
@@ -671,7 +860,12 @@ private fun StopBoardPanel(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 4.dp),
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = if (isSidePane) 4.dp else 0.dp,
+                    bottom = 4.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
