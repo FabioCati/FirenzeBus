@@ -71,6 +71,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import com.fabiocati.firenzebus.location.rememberUserLocationController
 import com.fabiocati.firenzebus.shared.presentation.FavoritesViewModel
 import com.fabiocati.firenzebus.shared.presentation.LinesViewModel
 import com.fabiocati.firenzebus.shared.presentation.MapViewModel
@@ -228,6 +229,11 @@ fun FirenzeBusRoot(
                 }
             }
 
+            val locationController = rememberUserLocationController(
+                onLocationUpdated = mapViewModel::onUserLocationUpdated,
+                onFocusUserLocation = mapViewModel::onFocusUserLocation,
+            )
+
             Box(modifier = Modifier.fillMaxSize()) {
                 // Content area: Map fills full screen behind Navigation Rail so Haze translucency shines!
                 // Lines & Favorites start after the 80.dp Navigation Rail on adaptive screens.
@@ -274,7 +280,7 @@ fun FirenzeBusRoot(
                                         mapBackStack.removeLastOrNull()
                                     }
                                 },
-                                onRecenter = mapViewModel::onRecenter,
+                                onRecenter = locationController::requestFocusOnUserLocation,
                                 onToggleTheme = { themeViewModel.onToggleLightDark(colors.isDark) },
                             )
                         }

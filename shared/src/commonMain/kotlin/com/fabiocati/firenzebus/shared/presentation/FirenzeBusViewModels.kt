@@ -6,6 +6,7 @@ import com.fabiocati.firenzebus.shared.domain.model.BusFilter
 import com.fabiocati.firenzebus.shared.domain.model.DaySchedule
 import com.fabiocati.firenzebus.shared.domain.model.FeedFreshness
 import com.fabiocati.firenzebus.shared.domain.model.FleetSummary
+import com.fabiocati.firenzebus.shared.domain.model.GeoDistance
 import com.fabiocati.firenzebus.shared.domain.model.LiveBus
 import com.fabiocati.firenzebus.shared.domain.model.PunctualityStatus
 import com.fabiocati.firenzebus.shared.domain.model.SearchResults
@@ -15,6 +16,7 @@ import com.fabiocati.firenzebus.shared.domain.model.StopSheetTab
 import com.fabiocati.firenzebus.shared.domain.model.TransitLine
 import com.fabiocati.firenzebus.shared.domain.model.TripDetail
 import com.fabiocati.firenzebus.shared.domain.model.TripRequest
+import com.fabiocati.firenzebus.shared.domain.model.UserLocation
 import com.fabiocati.firenzebus.shared.domain.repository.FavoritesRepository
 import com.fabiocati.firenzebus.shared.domain.repository.SettingsRepository
 import com.fabiocati.firenzebus.shared.domain.repository.TransitRepository
@@ -29,9 +31,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 // ===================== 1. MAP VIEWMODEL =====================
 
@@ -55,6 +59,9 @@ data class MapUiState(
     val toastBusLine: TransitLine? = null,
     val activeTrip: TripRequest? = null,
     val recenterTick: Int = 0,
+    val userLocation: UserLocation? = null,
+    val selectedStopDistanceMeters: Int? = null,
+    val cameraFocusTick: Int = 0,
 )
 
 class MapViewModel(
@@ -66,6 +73,32 @@ class MapViewModel(
     private val session: SharedTransitSession,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) {
+    private companion object {
+        const val MAX_DISPLAY_DISTANCE_METERS = 50_000.0
+    }
+
+    init {
+        // When live GTFS stops arrive and expand the stop catalog beyond the initial hubs,
+        // automatically refine the nearest stop if the user has not manually picked one yet.
+        scope.launch {
+            observeLiveMap()
+                .map { it.stops }
+                .distinctUntilChanged { old, new -> old.size == new.size }
+                .collect { stops ->
+                    val sess = session.state.value
+                    val loc = sess.userLocation ?: return@collect
+                    if (!sess.hasUserManuallySelectedStop && stops.size > sess.lastAutoResolvedStopCount) {
+                        val nearest = GeoDistance.findNearestStop(loc, stops) ?: return@collect
+                        session.autoSelectNearestStop(
+                            stopId = nearest.id,
+                            validLineIdsForStop = nearest.lineIds,
+                            catalogStopCount = stops.size,
+                        )
+                    }
+                }
+        }
+    }
+
     val uiState: StateFlow<MapUiState> = combine(
         observeLiveMap(),
         session.state,
@@ -76,6 +109,17 @@ class MapViewModel(
         val arrivals = transitRepository.getArrivalsForStop(stopId, sess.busFilter)
         val toastBus = sess.toastBusId?.let { id -> snapshot.buses.firstOrNull { it.id == id } }
         val toastLine = toastBus?.let { transitRepository.getLine(it.lineId) }
+        val distanceMeters = if (sess.userLocation != null && selectedStop != null) {
+            val d = GeoDistance.metersBetween(
+                sess.userLocation.latitude,
+                sess.userLocation.longitude,
+                selectedStop.location.latitude,
+                selectedStop.location.longitude,
+            )
+            if (d <= MAX_DISPLAY_DISTANCE_METERS) d.roundToInt() else null
+        } else {
+            null
+        }
 
         MapUiState(
             stops = snapshot.stops,
@@ -97,8 +141,46 @@ class MapViewModel(
             toastBusLine = toastLine,
             activeTrip = sess.activeTrip,
             recenterTick = sess.recenterTick,
+            userLocation = sess.userLocation,
+            selectedStopDistanceMeters = distanceMeters,
+            cameraFocusTick = sess.cameraFocusTick,
         )
     }.stateIn(scope, SharingStarted.Eagerly, MapUiState())
+
+    fun onUserLocationUpdated(latitude: Double, longitude: Double) {
+        val location = UserLocation(latitude = latitude, longitude = longitude)
+        session.updateUserLocation(location)
+        val sess = session.state.value
+        val currentStops = transitRepository.stops
+        if (!sess.hasUserManuallySelectedStop &&
+            currentStops.isNotEmpty() &&
+            (sess.lastAutoResolvedStopCount == 0 || currentStops.size > sess.lastAutoResolvedStopCount)
+        ) {
+            val nearest = GeoDistance.findNearestStop(location, currentStops) ?: return
+            session.autoSelectNearestStop(
+                stopId = nearest.id,
+                validLineIdsForStop = nearest.lineIds,
+                catalogStopCount = currentStops.size,
+            )
+        }
+    }
+
+    fun onFocusUserLocation() {
+        val location = session.state.value.userLocation
+        val currentStops = transitRepository.stops
+        if (location != null && currentStops.isNotEmpty()) {
+            val nearest = GeoDistance.findNearestStop(location, currentStops)
+            if (nearest != null) {
+                session.focusNearestStop(
+                    stopId = nearest.id,
+                    validLineIdsForStop = nearest.lineIds,
+                    catalogStopCount = currentStops.size,
+                )
+                return
+            }
+        }
+        session.recenterFlorence()
+    }
 
     fun onSelectStop(stopId: String) {
         val stop = transitRepository.getStop(stopId)
@@ -137,7 +219,7 @@ class MapViewModel(
 
     fun onCloseTrip() = session.closeTrip()
 
-    fun onRecenter() = session.recenterFlorence()
+    fun onRecenter() = onFocusUserLocation()
 
     fun onSetReducedMotion(reduced: Boolean) {
         transitRepository.setReducedMotion(reduced)

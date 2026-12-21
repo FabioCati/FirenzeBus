@@ -1,6 +1,7 @@
 package com.fabiocati.firenzebus.ui.map
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -13,9 +14,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import kotlin.math.abs
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -26,6 +29,8 @@ import com.fabiocati.firenzebus.shared.domain.model.LiveBus
 import com.fabiocati.firenzebus.shared.domain.model.PunctualityStatus
 import com.fabiocati.firenzebus.shared.domain.model.Stop
 import com.fabiocati.firenzebus.shared.domain.model.TransitLine
+import com.fabiocati.firenzebus.shared.domain.model.UserLocation
+import kotlin.math.abs
 import com.fabiocati.firenzebus.ui.theme.LocalFirenzeColors
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -52,11 +57,14 @@ private const val STYLE_OPENFREEMAP_LIGHT = "https://tiles.openfreemap.org/style
 private const val STYLE_OPENFREEMAP_DARK = "https://tiles.openfreemap.org/styles/dark"
 
 private const val SOURCE_STOPS = "fb-stops-source"
+private const val SOURCE_USER_LOCATION = "fb-user-location-source"
 private const val SOURCE_BUSES = "fb-buses-source"
 
 private const val LAYER_STOPS_HALO = "fb-stops-halo-layer"
 private const val LAYER_STOPS = "fb-stops-layer"
 private const val LAYER_STOPS_LABELS = "fb-stops-labels-layer"
+private const val LAYER_USER_LOCATION_HALO = "fb-user-location-halo-layer"
+private const val LAYER_USER_LOCATION_DOT = "fb-user-location-dot-layer"
 private const val LAYER_BUSES_ESTIMATED_HALO = "fb-buses-estimated-halo-layer"
 private const val LAYER_BUSES = "fb-buses-layer"
 private const val LAYER_BUSES_LABELS = "fb-buses-labels-layer"
@@ -72,12 +80,12 @@ private data class CrossFadeState(
     val startNs: Long,
 )
 
-// Zoom thresholds: buses and stops appear only when the user zooms in close
-private const val OVERVIEW_ZOOM = 13.0
-private const val FOCUSED_STOP_ZOOM = 15.8
+// Zoom thresholds: initial & focused zoom levels always keep live buses clearly visible
+private const val OVERVIEW_ZOOM = 14.4
+private const val FOCUSED_STOP_ZOOM = 15.2
 private const val MIN_ZOOM_BUSES = 13.8f
 private const val MIN_ZOOM_STOPS = 14.8f
-private const val MIN_ZOOM_STOP_LABELS = 15.6f
+private const val MIN_ZOOM_STOP_LABELS = 15.0f
 
 /**
  * Unified transit map abstraction.
@@ -97,6 +105,9 @@ fun FlorenceTransitMap(
     onStopClick: (String) -> Unit,
     onBusClick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    userLocation: UserLocation? = null,
+    cameraFocusTick: Int = 0,
+    mapContentPadding: PaddingValues = PaddingValues(0.dp),
     reducedMotion: Boolean = false,
     rendererMode: MapRendererMode = MapRendererMode.MAPLIBRE_WITH_FALLBACK,
 ) {
@@ -133,6 +144,9 @@ fun FlorenceTransitMap(
                 selectedLineId = selectedLineId,
                 busFilter = busFilter,
                 recenterTick = recenterTick,
+                userLocation = userLocation,
+                cameraFocusTick = cameraFocusTick,
+                mapContentPadding = mapContentPadding,
                 reducedMotion = reducedMotion,
                 onStopClick = onStopClick,
                 onBusClick = onBusClick,
@@ -153,6 +167,9 @@ private fun MapLibreFlorenceHost(
     selectedLineId: String?,
     busFilter: BusFilter,
     recenterTick: Int,
+    userLocation: UserLocation?,
+    cameraFocusTick: Int,
+    mapContentPadding: PaddingValues,
     reducedMotion: Boolean,
     onStopClick: (String) -> Unit,
     onBusClick: (String) -> Unit,
@@ -162,6 +179,8 @@ private fun MapLibreFlorenceHost(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val colors = LocalFirenzeColors.current
     val isDark = colors.isDark
 
@@ -173,11 +192,19 @@ private fun MapLibreFlorenceHost(
     val currentSelectedStopId by rememberUpdatedState(selectedStopId)
     val currentSelectedLineId by rememberUpdatedState(selectedLineId)
     val currentBusFilter by rememberUpdatedState(busFilter)
+    val currentUserLocation by rememberUpdatedState(userLocation)
+    val currentCameraFocusTick by rememberUpdatedState(cameraFocusTick)
+
+    val padLeftPx by rememberUpdatedState(with(density) { mapContentPadding.calculateLeftPadding(layoutDirection).toPx().toDouble() })
+    val padTopPx by rememberUpdatedState(with(density) { mapContentPadding.calculateTopPadding().toPx().toDouble() })
+    val padRightPx by rememberUpdatedState(with(density) { mapContentPadding.calculateRightPadding(layoutDirection).toPx().toDouble() })
+    val padBottomPx by rememberUpdatedState(with(density) { mapContentPadding.calculateBottomPadding().toPx().toDouble() })
 
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
-    var busesZoomVisible by remember { mutableStateOf(false) }
+    var busesZoomVisible by remember { mutableStateOf(true) }
     var lastHandledStopId by remember { mutableStateOf(selectedStopId) }
+    var lastHandledFocusTick by remember { mutableIntStateOf(0) }
     var lastHandledRecenterTick by remember { mutableIntStateOf(recenterTick) }
     val renderedBusCoords = remember { mutableMapOf<String, Pair<Double, Double>>() }
     val microBlendOffsets = remember { mutableMapOf<String, Triple<Double, Double, Long>>() }
@@ -220,6 +247,7 @@ private fun MapLibreFlorenceHost(
             if (!style.isFullyLoaded) return@setStyle
             setupTransitLayers(style, isDark)
             updateStopsGeoJson(style, currentStops, currentSelectedStopId)
+            updateUserLocationGeoJson(style, currentUserLocation)
             renderedBusCoords.clear()
             currentBuses.forEach { b -> renderedBusCoords[b.id] = b.position.latitude to b.position.longitude }
             updateBusesGeoJson(style, currentLines, currentBuses, currentSelectedLineId, currentBusFilter)
@@ -233,6 +261,13 @@ private fun MapLibreFlorenceHost(
         if (!styleReady) return@LaunchedEffect
         val style = mapRef?.style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
         updateStopsGeoJson(style, stops, selectedStopId)
+    }
+
+    // Update user blue dot GeoJSON when device location updates
+    LaunchedEffect(mapRef, styleReady, userLocation) {
+        if (!styleReady) return@LaunchedEffect
+        val style = mapRef?.style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
+        updateUserLocationGeoJson(style, userLocation)
     }
 
     // Lightweight redraw when line filter/selection changes without restarting the motion coroutine
@@ -389,12 +424,13 @@ private fun MapLibreFlorenceHost(
         }
     }
 
-    // Recenter back to clean Florence overview when user taps Recenter FAB
+    // Fallback recenter to Florence when GPS is unavailable (still zoomed enough to see live buses)
     LaunchedEffect(mapRef, recenterTick) {
         val map = mapRef ?: return@LaunchedEffect
         if (recenterTick == lastHandledRecenterTick) return@LaunchedEffect
         lastHandledRecenterTick = recenterTick
         lastHandledStopId = selectedStopId
+        lastHandledFocusTick = cameraFocusTick
         map.animateCamera(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder()
@@ -405,24 +441,31 @@ private fun MapLibreFlorenceHost(
                         ),
                     )
                     .zoom(OVERVIEW_ZOOM)
+                    .padding(padLeftPx, padTopPx, padRightPx, padBottomPx)
                     .build(),
             ),
             450,
         )
     }
 
-    // Zoom in close when user selects a stop (from search, favorites, timeline, or map tap)
-    LaunchedEffect(mapRef, selectedStopId) {
+    // Zoom in close (with buses and stops clearly visible) when nearest stop is auto-selected
+    // or user selects a stop from search, favorites, timeline, or map tap
+    LaunchedEffect(mapRef, selectedStopId, cameraFocusTick, stops.size) {
         val map = mapRef ?: return@LaunchedEffect
-        if (selectedStopId == lastHandledStopId) return@LaunchedEffect
-        lastHandledStopId = selectedStopId
+        val stopChanged = selectedStopId != lastHandledStopId
+        val focusRequested = cameraFocusTick != lastHandledFocusTick
+        if (!stopChanged && !focusRequested) return@LaunchedEffect
         val targetStop = stops.firstOrNull { it.id == selectedStopId } ?: return@LaunchedEffect
+        lastHandledStopId = selectedStopId
+        lastHandledFocusTick = cameraFocusTick
         val targetZoom = maxOf(map.cameraPosition.zoom, FOCUSED_STOP_ZOOM)
+        busesZoomVisible = targetZoom >= MIN_ZOOM_BUSES - 0.25
         map.animateCamera(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder()
                     .target(LatLng(targetStop.location.latitude, targetStop.location.longitude))
                     .zoom(targetZoom)
+                    .padding(padLeftPx, padTopPx, padRightPx, padBottomPx)
                     .build(),
             ),
             450,
@@ -439,15 +482,26 @@ private fun MapLibreFlorenceHost(
                         isAttributionEnabled = false
                         isLogoEnabled = false
                     }
-                    map.cameraPosition = CameraPosition.Builder()
-                        .target(
-                            LatLng(
-                                FlorenceSeedData.FLORENCE_CENTER.latitude,
-                                FlorenceSeedData.FLORENCE_CENTER.longitude,
-                            ),
+                    val initialStop = currentStops.firstOrNull { it.id == currentSelectedStopId }
+                    val initialTarget = if (initialStop != null && currentCameraFocusTick > 0) {
+                        LatLng(initialStop.location.latitude, initialStop.location.longitude)
+                    } else {
+                        LatLng(
+                            FlorenceSeedData.FLORENCE_CENTER.latitude,
+                            FlorenceSeedData.FLORENCE_CENTER.longitude,
                         )
-                        .zoom(OVERVIEW_ZOOM)
+                    }
+                    val initialZoom = if (currentCameraFocusTick > 0) FOCUSED_STOP_ZOOM else OVERVIEW_ZOOM
+                    if (currentCameraFocusTick > 0 && initialStop != null) {
+                        lastHandledStopId = initialStop.id
+                        lastHandledFocusTick = currentCameraFocusTick
+                    }
+                    map.cameraPosition = CameraPosition.Builder()
+                        .target(initialTarget)
+                        .zoom(initialZoom)
+                        .padding(padLeftPx, padTopPx, padRightPx, padBottomPx)
                         .build()
+                    busesZoomVisible = initialZoom >= MIN_ZOOM_BUSES - 0.25
 
                     map.addOnCameraMoveListener {
                         val visible = map.cameraPosition.zoom >= MIN_ZOOM_BUSES - 0.25
@@ -488,6 +542,9 @@ private fun MapLibreFlorenceHost(
 private fun setupTransitLayers(style: Style, isDark: Boolean) {
     if (style.getSource(SOURCE_STOPS) == null) {
         style.addSource(GeoJsonSource(SOURCE_STOPS))
+    }
+    if (style.getSource(SOURCE_USER_LOCATION) == null) {
+        style.addSource(GeoJsonSource(SOURCE_USER_LOCATION))
     }
     if (style.getSource(SOURCE_BUSES) == null) {
         style.addSource(GeoJsonSource(SOURCE_BUSES))
@@ -536,6 +593,29 @@ private fun setupTransitLayers(style: Style, isDark: Boolean) {
                     PropertyFactory.textAllowOverlap(false),
                 )
                 .apply { setMinZoom(MIN_ZOOM_STOP_LABELS) },
+        )
+    }
+
+    if (style.getLayer(LAYER_USER_LOCATION_HALO) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_USER_LOCATION_HALO, SOURCE_USER_LOCATION)
+                .withProperties(
+                    PropertyFactory.circleRadius(15f),
+                    PropertyFactory.circleColor("#1A73E8"),
+                    PropertyFactory.circleOpacity(0.22f),
+                ),
+        )
+    }
+
+    if (style.getLayer(LAYER_USER_LOCATION_DOT) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_USER_LOCATION_DOT, SOURCE_USER_LOCATION)
+                .withProperties(
+                    PropertyFactory.circleRadius(6.5f),
+                    PropertyFactory.circleColor("#1A73E8"),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleStrokeWidth(2.5f),
+                ),
         )
     }
 
@@ -606,6 +686,24 @@ private fun updateStopsGeoJson(
     runCatching {
         if (style.isFullyLoaded) {
             style.getSourceAs<GeoJsonSource>(SOURCE_STOPS)?.setGeoJson(FeatureCollection.fromFeatures(stopFeatures))
+        }
+    }
+}
+
+private fun updateUserLocationGeoJson(
+    style: Style,
+    userLocation: UserLocation?,
+) {
+    if (!style.isFullyLoaded) return
+    val features = if (userLocation != null) {
+        listOf(Feature.fromGeometry(Point.fromLngLat(userLocation.longitude, userLocation.latitude)))
+    } else {
+        emptyList()
+    }
+    runCatching {
+        if (style.isFullyLoaded) {
+            style.getSourceAs<GeoJsonSource>(SOURCE_USER_LOCATION)
+                ?.setGeoJson(FeatureCollection.fromFeatures(features))
         }
     }
 }

@@ -4,6 +4,7 @@ import com.fabiocati.firenzebus.shared.domain.model.BusFilter
 import com.fabiocati.firenzebus.shared.domain.model.ServiceDay
 import com.fabiocati.firenzebus.shared.domain.model.StopSheetTab
 import com.fabiocati.firenzebus.shared.domain.model.TripRequest
+import com.fabiocati.firenzebus.shared.domain.model.UserLocation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +28,10 @@ data class TransitSessionState(
     val toastBusId: String? = null,
     val searchQuery: String = "",
     val recenterTick: Int = 0,
+    val userLocation: UserLocation? = null,
+    val hasUserManuallySelectedStop: Boolean = false,
+    val lastAutoResolvedStopCount: Int = 0,
+    val cameraFocusTick: Int = 0,
 )
 
 class SharedTransitSession {
@@ -44,6 +49,8 @@ class SharedTransitSession {
                 toastBusId = null,
                 searchQuery = "",
                 scheduleLineFilter = if (keepScheduleLine) current.scheduleLineFilter else null,
+                hasUserManuallySelectedStop = true,
+                cameraFocusTick = current.cameraFocusTick + 1,
             )
         }
     }
@@ -56,6 +63,55 @@ class SharedTransitSession {
                 activeTrip = null,
                 toastBusId = null,
                 searchQuery = "",
+                hasUserManuallySelectedStop = if (anchorStopId != null) true else current.hasUserManuallySelectedStop,
+                cameraFocusTick = if (anchorStopId != null) current.cameraFocusTick + 1 else current.cameraFocusTick,
+            )
+        }
+    }
+
+    fun updateUserLocation(location: UserLocation) {
+        _state.update { current ->
+            current.copy(userLocation = location)
+        }
+    }
+
+    fun autoSelectNearestStop(
+        stopId: String,
+        validLineIdsForStop: List<String>? = null,
+        catalogStopCount: Int,
+    ) {
+        _state.update { current ->
+            if (current.hasUserManuallySelectedStop) return@update current
+            val keepScheduleLine = current.scheduleLineFilter != null &&
+                validLineIdsForStop?.contains(current.scheduleLineFilter) == true
+            current.copy(
+                selectedStopId = stopId,
+                scheduleLineFilter = if (keepScheduleLine) current.scheduleLineFilter else null,
+                lastAutoResolvedStopCount = catalogStopCount,
+                cameraFocusTick = current.cameraFocusTick + 1,
+            )
+        }
+    }
+
+    fun focusNearestStop(
+        stopId: String,
+        validLineIdsForStop: List<String>? = null,
+        catalogStopCount: Int,
+    ) {
+        _state.update { current ->
+            val keepScheduleLine = current.scheduleLineFilter != null &&
+                validLineIdsForStop?.contains(current.scheduleLineFilter) == true
+            current.copy(
+                selectedStopId = stopId,
+                selectedLineId = null,
+                activeTrip = null,
+                busFilter = BusFilter.ALL,
+                toastBusId = null,
+                searchQuery = "",
+                scheduleLineFilter = if (keepScheduleLine) current.scheduleLineFilter else null,
+                hasUserManuallySelectedStop = false,
+                lastAutoResolvedStopCount = catalogStopCount,
+                cameraFocusTick = current.cameraFocusTick + 1,
             )
         }
     }
@@ -128,6 +184,7 @@ class SharedTransitSession {
                 toastBusId = null,
                 searchQuery = "",
                 recenterTick = current.recenterTick + 1,
+                cameraFocusTick = current.cameraFocusTick + 1,
             )
         }
     }

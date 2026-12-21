@@ -57,11 +57,11 @@ fun FlorenceVectorMap(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalFirenzeColors.current
-    var zoom by remember { mutableFloatStateOf(1f) }
+    var zoom by remember { mutableFloatStateOf(1.6f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(recenterTick) {
-        zoom = 1f
+        zoom = 1.6f
         panOffset = Offset.Zero
     }
 

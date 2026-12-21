@@ -124,18 +124,21 @@ struct FlorenceMapKitView: View {
     let buses: [LiveBus]
     let selectedStopId: String?
     let selectedLineId: String?
+    let userLocation: Shared.UserLocation?
+    let cameraFocusTick: Int
     let recenterTick: Int
     let onSelectStop: (String) -> Void
     let onTapBus: (String) -> Void
 
     private static let florenceCenter = CLLocationCoordinate2D(latitude: 43.7731, longitude: 11.2560)
-    private static let overviewSpan = MKCoordinateSpan(latitudeDelta: 0.055, longitudeDelta: 0.065)
-    private static let focusedStopSpan = MKCoordinateSpan(latitudeDelta: 0.007, longitudeDelta: 0.009)
+    // Start zoomed close enough that live buses are immediately visible
+    private static let overviewSpan = MKCoordinateSpan(latitudeDelta: 0.022, longitudeDelta: 0.026)
+    private static let focusedStopSpan = MKCoordinateSpan(latitudeDelta: 0.010, longitudeDelta: 0.012)
 
     // Zoom thresholds (smaller latitudeDelta = zoomed closer)
     private static let maxLatDeltaForBuses: Double = 0.028
     private static let maxLatDeltaForStops: Double = 0.014
-    private static let maxLatDeltaForStopLabels: Double = 0.008
+    private static let maxLatDeltaForStopLabels: Double = 0.012
 
     @State private var cameraPosition: MapCameraPosition = .region(
         MKCoordinateRegion(center: FlorenceMapKitView.florenceCenter, span: FlorenceMapKitView.overviewSpan)
@@ -234,6 +237,30 @@ struct FlorenceMapKitView: View {
                     .annotationTitles(.hidden)
                 }
 
+                // User current location dot
+                if let userLoc = userLocation {
+                    Annotation(
+                        "La tua posizione",
+                        coordinate: CLLocationCoordinate2D(latitude: userLoc.latitude, longitude: userLoc.longitude),
+                        anchor: .center
+                    ) {
+                        ZStack {
+                            Circle()
+                                .fill(Color(hex: "#1A73E8").opacity(0.22))
+                                .frame(width: 28, height: 28)
+                            Circle()
+                                .fill(Color(hex: "#1A73E8"))
+                                .frame(width: 13, height: 13)
+                                .overlay(
+                                    Circle().strokeBorder(Color.white, lineWidth: 2.5)
+                                )
+                                .shadow(color: Color.black.opacity(0.25), radius: 3, y: 1)
+                        }
+                        .accessibilityLabel("La tua posizione")
+                    }
+                    .annotationTitles(.hidden)
+                }
+
                 // All live buses in viewport gliding continuously along real Florence road shapes
                 ForEach(visibleBuses, id: \.bus.id) { item in
                     let bus = item.bus
@@ -315,23 +342,30 @@ struct FlorenceMapKitView: View {
             }
         }
         .onChange(of: selectedStopId) { _, newStopId in
-            guard let newStopId,
-                  let stop = stops.first(where: { $0.id == newStopId }) else { return }
-            let targetSpan = MKCoordinateSpan(
-                latitudeDelta: min(visibleRegion.span.latitudeDelta, Self.focusedStopSpan.latitudeDelta),
-                longitudeDelta: min(visibleRegion.span.longitudeDelta, Self.focusedStopSpan.longitudeDelta)
-            )
-            let region = MKCoordinateRegion(
-                center: CLLocationCoordinate2D(latitude: stop.location.latitude, longitude: stop.location.longitude),
-                span: targetSpan
-            )
-            visibleRegion = region
-            if reduceMotion {
+            focusOnStop(stopId: newStopId)
+        }
+        .onChange(of: cameraFocusTick) { _, _ in
+            focusOnStop(stopId: selectedStopId)
+        }
+    }
+
+    private func focusOnStop(stopId: String?) {
+        guard let stopId,
+              let stop = stops.first(where: { $0.id == stopId }) else { return }
+        let targetSpan = MKCoordinateSpan(
+            latitudeDelta: min(visibleRegion.span.latitudeDelta, Self.focusedStopSpan.latitudeDelta),
+            longitudeDelta: min(visibleRegion.span.longitudeDelta, Self.focusedStopSpan.longitudeDelta)
+        )
+        let region = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: stop.location.latitude, longitude: stop.location.longitude),
+            span: targetSpan
+        )
+        visibleRegion = region
+        if reduceMotion {
+            cameraPosition = .region(region)
+        } else {
+            withAnimation(.easeInOut(duration: 0.4)) {
                 cameraPosition = .region(region)
-            } else {
-                withAnimation(.easeInOut(duration: 0.4)) {
-                    cameraPosition = .region(region)
-                }
             }
         }
     }

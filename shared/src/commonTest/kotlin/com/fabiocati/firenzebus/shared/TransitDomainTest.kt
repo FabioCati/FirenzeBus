@@ -7,10 +7,17 @@ import com.fabiocati.firenzebus.shared.data.storage.KeyValueStorage
 import com.fabiocati.firenzebus.shared.domain.model.AppThemeMode
 import com.fabiocati.firenzebus.shared.domain.model.BusFilter
 import com.fabiocati.firenzebus.shared.domain.model.DayPeriod
+import com.fabiocati.firenzebus.shared.domain.model.GeoDistance
 import com.fabiocati.firenzebus.shared.domain.model.PunctualityFormatter
 import com.fabiocati.firenzebus.shared.domain.model.PunctualityStatus
 import com.fabiocati.firenzebus.shared.domain.model.ServiceDay
 import com.fabiocati.firenzebus.shared.domain.model.TripStopState
+import com.fabiocati.firenzebus.shared.domain.model.UserLocation
+import com.fabiocati.firenzebus.shared.domain.usecase.ObserveLiveMapUseCase
+import com.fabiocati.firenzebus.shared.domain.usecase.SearchTransitUseCase
+import com.fabiocati.firenzebus.shared.domain.usecase.ToggleFavoriteUseCase
+import com.fabiocati.firenzebus.shared.presentation.MapViewModel
+import com.fabiocati.firenzebus.shared.presentation.SharedTransitSession
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +28,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 private class InMemoryKeyValueStorage : KeyValueStorage {
@@ -149,6 +157,85 @@ class TransitDomainTest {
         settingsRepo.setThemeMode(AppThemeMode.DARK)
         assertEquals(AppThemeMode.DARK, settingsRepo.themeMode.value)
         assertEquals("dark", storage.getString(LocalSettingsRepository.KEY_THEME_MODE))
+    }
+
+    @Test
+    fun geoDistanceFindsNearestStopAndFormatsDistance() {
+        val repo = createRepo()
+        val nearDuomo = UserLocation(latitude = 43.7735, longitude = 11.2556)
+        val nearest = GeoDistance.findNearestStop(nearDuomo, repo.stops)
+        assertNotNull(nearest)
+        assertEquals("DUO", nearest.id)
+
+        assertEquals("1 m", GeoDistance.formatDistance(0))
+        assertEquals("140 m", GeoDistance.formatDistance(140))
+        assertEquals("1 km", GeoDistance.formatDistance(1000))
+        assertEquals("1,3 km", GeoDistance.formatDistance(1280))
+    }
+
+    @Test
+    fun mapViewModelAutoSelectsNearestStopAndRespectsManualSelection() = runTest {
+        val repo = createRepo()
+        val storage = InMemoryKeyValueStorage()
+        val vmScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val favoritesRepo = LocalFavoritesRepository(storage = storage, scope = vmScope)
+        val session = SharedTransitSession()
+        val vm = MapViewModel(
+            transitRepository = repo,
+            favoritesRepository = favoritesRepo,
+            observeLiveMap = ObserveLiveMapUseCase(repo),
+            searchTransit = SearchTransitUseCase(repo),
+            toggleFavorite = ToggleFavoriteUseCase(favoritesRepo),
+            session = session,
+            scope = vmScope,
+        )
+
+        // Default before GPS is SMN with focus tick 0
+        assertEquals("SMN", vm.uiState.value.selectedStop?.id)
+        assertEquals(0, vm.uiState.value.cameraFocusTick)
+
+        // First GPS fix near Duomo -> auto-selects DUO and triggers zoom focus
+        vm.onUserLocationUpdated(latitude = 43.7735, longitude = 11.2556)
+        assertEquals("DUO", vm.uiState.value.selectedStop?.id)
+        assertEquals(1, vm.uiState.value.cameraFocusTick)
+        assertNotNull(vm.uiState.value.selectedStopDistanceMeters)
+        assertTrue((vm.uiState.value.selectedStopDistanceMeters ?: Int.MAX_VALUE) < 100)
+
+        // User manually picks Fortezza -> subsequent GPS drift does NOT hijack selection
+        vm.onSelectStop("FOR")
+        assertEquals("FOR", vm.uiState.value.selectedStop?.id)
+        val tickAfterManual = vm.uiState.value.cameraFocusTick
+        vm.onUserLocationUpdated(latitude = 43.7840, longitude = 11.2617) // near Libertà
+        assertEquals("FOR", vm.uiState.value.selectedStop?.id)
+        assertEquals(tickAfterManual, vm.uiState.value.cameraFocusTick)
+
+        // Tapping MyLocation FAB re-selects nearest stop (LIB) and increments focus tick
+        vm.onFocusUserLocation()
+        assertEquals("LIB", vm.uiState.value.selectedStop?.id)
+        assertEquals(tickAfterManual + 1, vm.uiState.value.cameraFocusTick)
+    }
+
+    @Test
+    fun mapViewModelTriggersZoomEvenWhenNearestStopMatchesDefaultSmn() = runTest {
+        val repo = createRepo()
+        val storage = InMemoryKeyValueStorage()
+        val vmScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val favoritesRepo = LocalFavoritesRepository(storage = storage, scope = vmScope)
+        val session = SharedTransitSession()
+        val vm = MapViewModel(
+            transitRepository = repo,
+            favoritesRepository = favoritesRepo,
+            observeLiveMap = ObserveLiveMapUseCase(repo),
+            searchTransit = SearchTransitUseCase(repo),
+            toggleFavorite = ToggleFavoriteUseCase(favoritesRepo),
+            session = session,
+            scope = vmScope,
+        )
+
+        // GPS right next to default stop SMN -> cameraFocusTick MUST still increment to zoom in on buses
+        vm.onUserLocationUpdated(latitude = 43.7764, longitude = 11.2478)
+        assertEquals("SMN", vm.uiState.value.selectedStop?.id)
+        assertEquals(1, vm.uiState.value.cameraFocusTick)
     }
 
     private fun parseHM(text: String): Int {

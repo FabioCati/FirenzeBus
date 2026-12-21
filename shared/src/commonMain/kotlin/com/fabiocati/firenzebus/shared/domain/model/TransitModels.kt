@@ -342,3 +342,46 @@ data class TripRequest(
     val lineId: String,
     val originStopId: String,
 )
+
+@Serializable
+data class UserLocation(
+    val latitude: Double,
+    val longitude: Double,
+)
+
+object GeoDistance {
+    private const val EARTH_RADIUS_METERS = 6_371_000.0
+    private const val DEG_TO_RAD = kotlin.math.PI / 180.0
+
+    fun metersBetween(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val dLat = (lat2 - lat1) * DEG_TO_RAD
+        val dLon = (lon2 - lon1) * DEG_TO_RAD
+        val rLat1 = lat1 * DEG_TO_RAD
+        val rLat2 = lat2 * DEG_TO_RAD
+        val sinLat = kotlin.math.sin(dLat / 2.0)
+        val sinLon = kotlin.math.sin(dLon / 2.0)
+        val a = sinLat * sinLat + kotlin.math.cos(rLat1) * kotlin.math.cos(rLat2) * sinLon * sinLon
+        val c = 2.0 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt((1.0 - a).coerceAtLeast(0.0)))
+        return EARTH_RADIUS_METERS * c
+    }
+
+    fun findNearestStop(location: UserLocation, stops: List<Stop>): Stop? =
+        stops.minByOrNull { stop ->
+            metersBetween(
+                location.latitude,
+                location.longitude,
+                stop.location.latitude,
+                stop.location.longitude,
+            )
+        }
+
+    fun formatDistance(meters: Int): String = when {
+        meters < 1000 -> "${meters.coerceAtLeast(1)} m"
+        else -> {
+            val tenthsKm = kotlin.math.round(meters / 100.0).toInt()
+            val whole = tenthsKm / 10
+            val frac = tenthsKm % 10
+            if (frac == 0) "$whole km" else "$whole,$frac km"
+        }
+    }
+}

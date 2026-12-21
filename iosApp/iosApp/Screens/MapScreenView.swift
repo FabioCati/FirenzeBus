@@ -31,6 +31,8 @@ struct MapScreenView: View {
                 buses: state.buses,
                 selectedStopId: state.selectedStop?.id,
                 selectedLineId: state.selectedLineId,
+                userLocation: state.userLocation,
+                cameraFocusTick: Int(state.cameraFocusTick),
                 recenterTick: Int(state.recenterTick),
                 onSelectStop: { store.selectStop($0) },
                 onTapBus: { store.tapBus($0) }
@@ -79,7 +81,7 @@ struct MapScreenView: View {
 
                     glassIconButton(
                         systemImage: "location.fill",
-                        label: "Ricentra su Firenze",
+                        label: "Fermata più vicina alla tua posizione",
                         tokens: tokens
                     ) {
                         store.recenterMap()
@@ -149,7 +151,7 @@ struct MapScreenView: View {
 
                         glassIconButton(
                             systemImage: "location.fill",
-                            label: "Ricentra su Firenze",
+                            label: "Fermata più vicina alla tua posizione",
                             tokens: tokens
                         ) {
                             store.recenterMap()
@@ -253,6 +255,14 @@ struct MapScreenView: View {
                             Text(stop.area)
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(tokens.secondaryText)
+                            if let dist = state.selectedStopDistanceMeters {
+                                Text("·")
+                                    .foregroundStyle(tokens.tertiaryText)
+                                Text(GeoDistance.shared.formatDistance(meters: dist.int32Value))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(tokens.secondaryText)
+                            }
                             Text("·")
                                 .foregroundStyle(tokens.tertiaryText)
                             Text("\(stop.lineIds.count) linee")

@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreLocation
 import Observation
 import Shared
 
@@ -35,6 +36,7 @@ final class FirenzeBusStore {
     private let linesViewModel: LinesViewModel
     private let favoritesViewModel: FavoritesViewModel
     private let themeViewModel: ThemeViewModel
+    private let locationBridge: UserLocationBridge
 
     var selectedTab: AppTab = .map
     var mapState: MapUiState
@@ -54,6 +56,7 @@ final class FirenzeBusStore {
         self.linesViewModel = provider.linesViewModel()
         self.favoritesViewModel = provider.favoritesViewModel()
         self.themeViewModel = provider.themeViewModel()
+        self.locationBridge = UserLocationBridge()
 
         self.mapState = mapViewModel.uiState.value
         self.scheduleState = scheduleViewModel.uiState.value
@@ -63,6 +66,17 @@ final class FirenzeBusStore {
         self.themeState = themeViewModel.uiState.value
 
         startObserving()
+        startLocationTracking()
+    }
+
+    private func startLocationTracking() {
+        locationBridge.onLocationUpdated = { [weak self] lat, lon in
+            self?.mapViewModel.onUserLocationUpdated(latitude: lat, longitude: lon)
+        }
+        locationBridge.onAuthorizationGrantedAfterRequest = { [weak self] in
+            self?.mapViewModel.onFocusUserLocation()
+        }
+        locationBridge.start()
     }
 
     private func startObserving() {
@@ -162,7 +176,8 @@ final class FirenzeBusStore {
     }
 
     func recenterMap() {
-        mapViewModel.onRecenter()
+        locationBridge.requestFocus()
+        mapViewModel.onFocusUserLocation()
     }
 
     func setReducedMotion(_ reduced: Bool) {
@@ -220,5 +235,77 @@ final class FirenzeBusStore {
     // MARK: - Theme Intents
     func toggleTheme(currentlyDark: Bool) {
         themeViewModel.onToggleLightDark(currentlyDark: currentlyDark)
+    }
+}
+
+private final class UserLocationBridge: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var pendingFocus = false
+
+    var onLocationUpdated: ((Double, Double) -> Void)?
+    var onAuthorizationGrantedAfterRequest: (() -> Void)?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        manager.distanceFilter = 20
+    }
+
+    func start() {
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            if let loc = manager.location {
+                onLocationUpdated?(loc.coordinate.latitude, loc.coordinate.longitude)
+            }
+            manager.startUpdatingLocation()
+        default:
+            break
+        }
+    }
+
+    func requestFocus() {
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            pendingFocus = true
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            if let loc = manager.location {
+                onLocationUpdated?(loc.coordinate.latitude, loc.coordinate.longitude)
+            }
+            manager.requestLocation()
+        default:
+            break
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        guard status == .authorizedWhenInUse || status == .authorizedAlways else { return }
+        if let loc = manager.location {
+            DispatchQueue.main.async { [weak self] in
+                self?.onLocationUpdated?(loc.coordinate.latitude, loc.coordinate.longitude)
+            }
+        }
+        manager.startUpdatingLocation()
+        if pendingFocus {
+            pendingFocus = false
+            DispatchQueue.main.async { [weak self] in
+                self?.onAuthorizationGrantedAfterRequest?()
+            }
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let latest = locations.last else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.onLocationUpdated?(latest.coordinate.latitude, latest.coordinate.longitude)
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        // Ignore transient location lookup errors; MapViewModel falls back cleanly
     }
 }

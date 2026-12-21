@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.fabiocati.firenzebus.shared.domain.model.BusFilter
+import com.fabiocati.firenzebus.shared.domain.model.GeoDistance
 import com.fabiocati.firenzebus.shared.domain.model.StopSheetTab
 import com.fabiocati.firenzebus.shared.domain.model.TripDetail
 import com.fabiocati.firenzebus.shared.presentation.MapUiState
@@ -131,6 +132,29 @@ fun MapScreen(
             FirenzeFormFactor.FOLDABLE -> ((totalWidth - hingeWidthDp) / 2f).coerceIn(320.dp, 420.dp)
             FirenzeFormFactor.TABLET -> 368.dp
         }
+        val effectivePhoneDetent = if (mapState.sheetTab == StopSheetTab.SCHEDULE && sheetDetent == 1) 2 else sheetDetent
+        val phoneSheetFraction by animateFloatAsState(
+            targetValue = when (effectivePhoneDetent) {
+                0 -> 0.34f
+                2 -> 0.72f
+                else -> 0.54f
+            },
+            label = "sheetFraction",
+        )
+        val phoneSheetHeightDp = maxHeight * phoneSheetFraction
+        val mapContentPadding = if (isAdaptive) {
+            PaddingValues(
+                start = navRailWidth,
+                top = statusTop + 108.dp,
+                end = sidePaneWidth,
+                bottom = navBottom,
+            )
+        } else {
+            PaddingValues(
+                top = statusTop + 108.dp,
+                bottom = phoneSheetHeightDp,
+            )
+        }
 
         // 1. CONTINUOUS FULL-BLEED MAP BEHIND ALL TRANSLUCENT PANELS (Haze source)
         FlorenceTransitMap(
@@ -141,6 +165,9 @@ fun MapScreen(
             selectedLineId = mapState.selectedLineId,
             busFilter = mapState.busFilter,
             recenterTick = mapState.recenterTick,
+            userLocation = mapState.userLocation,
+            cameraFocusTick = mapState.cameraFocusTick,
+            mapContentPadding = mapContentPadding,
             reducedMotion = reducedMotion,
             onStopClick = { stopId ->
                 searchDropdownOpen = false
@@ -447,7 +474,7 @@ fun MapScreen(
 
             SquircleMapFab(
                 icon = Icons.Rounded.MyLocation,
-                contentDescription = "Centra mappa su Firenze",
+                contentDescription = "Fermata più vicina alla tua posizione",
                 hazeState = hazeState,
                 onClick = onRecenter,
                 modifier = Modifier
@@ -459,21 +486,10 @@ fun MapScreen(
             )
         } else {
             // Phone: Theme toggle + Recenter squircle anchored above stop bottom sheet
-            val effectiveDetent = if (mapState.sheetTab == StopSheetTab.SCHEDULE && sheetDetent == 1) 2 else sheetDetent
-            val sheetFraction by animateFloatAsState(
-                targetValue = when (effectiveDetent) {
-                    0 -> 0.34f
-                    2 -> 0.72f
-                    else -> 0.54f
-                },
-                label = "sheetFraction",
-            )
-            val sheetHeightDp = maxHeight * sheetFraction
-
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = sheetHeightDp + 12.dp),
+                    .padding(end = 12.dp, bottom = phoneSheetHeightDp + 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SquircleMapFab(
@@ -484,7 +500,7 @@ fun MapScreen(
                 )
                 SquircleMapFab(
                     icon = Icons.Rounded.MyLocation,
-                    contentDescription = "Centra mappa su Firenze",
+                    contentDescription = "Fermata più vicina alla tua posizione",
                     hazeState = hazeState,
                     onClick = onRecenter,
                 )
@@ -517,7 +533,7 @@ fun MapScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(sheetHeightDp),
+                    .height(phoneSheetHeightDp),
             )
         }
 
@@ -667,11 +683,14 @@ private fun StopBoardPanel(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val distancePart = mapState.selectedStopDistanceMeters?.let { meters ->
+                    " · ${GeoDistance.formatDistance(meters)}"
+                }.orEmpty()
                 Text(
                     text = if (mapState.sheetTab == StopSheetTab.SCHEDULE) {
-                        "${stop.area} · Orario giornaliero"
+                        "${stop.area}$distancePart · Orario giornaliero"
                     } else {
-                        "${stop.area} · ${mapState.arrivals.size} corse"
+                        "${stop.area}$distancePart · ${mapState.arrivals.size} corse"
                     },
                     color = colors.inkSecondary,
                     style = MaterialTheme.typography.bodySmall,

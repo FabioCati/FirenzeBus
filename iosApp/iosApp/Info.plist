@@ -4,5 +4,7 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>FirenzeBus usa la tua posizione per selezionare automaticamente la fermata più vicina e mostrarti i bus intorno a te.</string>
 </dict>
 </plist>
