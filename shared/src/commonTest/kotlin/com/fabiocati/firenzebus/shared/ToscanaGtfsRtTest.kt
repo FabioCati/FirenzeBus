@@ -523,7 +523,7 @@ class ToscanaGtfsRtTest {
     }
 
     @Test
-    fun repositoryUsesConditional304EtaBracketingAndSurfacesTripUpdateOnlyBuses() = runBlocking {
+    fun repositoryDeduplicatesUnchangedBytesUsesEtaBracketingAndSurfacesTripUpdateOnlyBuses() = runBlocking {
         val feedEpoch = 1_797_788_400L
         var nowEpoch = feedEpoch + 10L
         val stop1 = FlorenceGtfsCatalog.stopsByGtfsId["139521"]!! // San Marco Basilica
@@ -550,7 +550,6 @@ class ToscanaGtfsRtTest {
             )
         )
 
-        var tuVersion = 1
         var tuBytes = buildFeedMessage(
             timestamp = feedEpoch,
             entities = listOf(
@@ -589,52 +588,16 @@ class ToscanaGtfsRtTest {
             ),
         )
 
-        var seenVpIfNoneMatch: String? = null
-        var seenTuIfNoneMatch: String? = null
-        val conditionalHttp = object : BinaryHttpClient {
-            override suspend fun getBytes(url: String): ByteArray = ByteArray(0)
-
-            override suspend fun getConditional(
-                url: String,
-                ifNoneMatch: String?,
-                ifModifiedSince: String?,
-            ): com.fabiocati.firenzebus.shared.data.remote.BinaryHttpResponse = when (url) {
-                ToscanaGtfsRtTransitRepository.VEHICLE_POSITIONS_URL -> {
-                    seenVpIfNoneMatch = ifNoneMatch
-                    if (ifNoneMatch == "\"vp-v1\"") {
-                        com.fabiocati.firenzebus.shared.data.remote.BinaryHttpResponse(
-                            notModified = true,
-                            eTag = "\"vp-v1\"",
-                        )
-                    } else {
-                        com.fabiocati.firenzebus.shared.data.remote.BinaryHttpResponse(
-                            bytes = vpBytes,
-                            eTag = "\"vp-v1\"",
-                            lastModified = "Mon, 21 Dec 2026 09:00:00 GMT",
-                        )
-                    }
-                }
-                ToscanaGtfsRtTransitRepository.TRIP_UPDATES_URL -> {
-                    seenTuIfNoneMatch = ifNoneMatch
-                    val currentTag = "\"tu-v$tuVersion\""
-                    if (ifNoneMatch == currentTag) {
-                        com.fabiocati.firenzebus.shared.data.remote.BinaryHttpResponse(
-                            notModified = true,
-                            eTag = currentTag,
-                        )
-                    } else {
-                        com.fabiocati.firenzebus.shared.data.remote.BinaryHttpResponse(
-                            bytes = tuBytes,
-                            eTag = currentTag,
-                        )
-                    }
-                }
-                else -> com.fabiocati.firenzebus.shared.data.remote.BinaryHttpResponse(notModified = true)
+        val fakeHttp = object : BinaryHttpClient {
+            override suspend fun getBytes(url: String): ByteArray = when (url) {
+                ToscanaGtfsRtTransitRepository.VEHICLE_POSITIONS_URL -> vpBytes
+                ToscanaGtfsRtTransitRepository.TRIP_UPDATES_URL -> tuBytes
+                else -> ByteArray(0)
             }
         }
 
         val repo = ToscanaGtfsRtTransitRepository(
-            httpClient = conditionalHttp,
+            httpClient = fakeHttp,
             epochSecondsProvider = { nowEpoch },
             minutesOfDayProvider = { 600 },
             autoPoll = false,
@@ -655,21 +618,18 @@ class ToscanaGtfsRtTest {
         val distFromStop2 = metersBetween(tuOnlyBus.position.latitude, tuOnlyBus.position.longitude, stop2.latitude, stop2.longitude)
         assertTrue(distFromStop1 > 30.0 && distFromStop2 > 30.0)
 
-        // 2. Conditional 304 Not Modified after 20s: sends ETag validators and decodes 0 extra payloads
+        // 2. Identical response bytes after 20s: skips protobuf decoding (0 extra payloads decoded)
         val decodedAfterFirst = repo.decodedPayloadsCount
         nowEpoch = feedEpoch + 30L
         assertTrue(repo.refreshNow())
-        assertEquals("\"vp-v1\"", seenVpIfNoneMatch)
-        assertEquals("\"tu-v1\"", seenTuIfNoneMatch)
         assertEquals(decodedAfterFirst, repo.decodedPayloadsCount)
 
-        // 3. After 90s without a new GPS ping (VP still 304), TripUpdates refreshes showing bus is ahead of schedule:
+        // 3. After 90s without a new GPS ping (VP bytes unchanged), TripUpdates refreshes showing bus is ahead of schedule:
         //    ETA stop-bracketing smoothly rubber-bands the GPS bus forward along the road with no jump
         nowEpoch = feedEpoch + 90L
         val gpsBusBefore = repo.observeLiveBuses().value.first { it.id == "at-trip-trip-with-gps" }
         val posBefore = gpsBusBefore.waypointAt(nowEpoch.toDouble())
 
-        tuVersion = 2
         tuBytes = buildFeedMessage(
             timestamp = nowEpoch,
             entities = listOf(

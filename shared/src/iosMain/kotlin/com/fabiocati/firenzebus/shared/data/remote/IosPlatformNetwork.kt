@@ -26,15 +26,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private class IosBinaryHttpClient : BinaryHttpClient {
-    override suspend fun getBytes(url: String): ByteArray =
-        getConditional(url).bytes ?: ByteArray(0)
-
     @OptIn(ExperimentalForeignApi::class)
-    override suspend fun getConditional(
-        url: String,
-        ifNoneMatch: String?,
-        ifModifiedSince: String?,
-    ): BinaryHttpResponse = suspendCancellableCoroutine { cont ->
+    override suspend fun getBytes(url: String): ByteArray = suspendCancellableCoroutine { cont ->
         val nsUrl = NSURL.URLWithString(url)
         if (nsUrl == null) {
             cont.resumeWithException(IllegalArgumentException("Invalid URL: $url"))
@@ -49,12 +42,6 @@ private class IosBinaryHttpClient : BinaryHttpClient {
             setValue("FirenzeBus-KMP/1.0", forHTTPHeaderField = "User-Agent")
             setValue("application/x-protobuf, application/octet-stream, */*", forHTTPHeaderField = "Accept")
             setValue("no-cache", forHTTPHeaderField = "Cache-Control")
-            if (!ifNoneMatch.isNullOrBlank()) {
-                setValue(ifNoneMatch, forHTTPHeaderField = "If-None-Match")
-            }
-            if (!ifModifiedSince.isNullOrBlank()) {
-                setValue(ifModifiedSince, forHTTPHeaderField = "If-Modified-Since")
-            }
         }
 
         val task = NSURLSession.sharedSession.dataTaskWithRequest(request) { data, response, error ->
@@ -65,45 +52,15 @@ private class IosBinaryHttpClient : BinaryHttpClient {
             }
             val httpResponse = response as? NSHTTPURLResponse
             val statusCode = httpResponse?.statusCode?.toInt() ?: 0
-            val eTag = httpResponse?.headerIgnoreCase("ETag") ?: ifNoneMatch
-            val lastMod = httpResponse?.headerIgnoreCase("Last-Modified") ?: ifModifiedSince
-            if (statusCode == 304) {
-                cont.resume(
-                    BinaryHttpResponse(
-                        bytes = null,
-                        notModified = true,
-                        eTag = eTag,
-                        lastModified = lastMod,
-                    ),
-                )
-                return@dataTaskWithRequest
-            }
             if (statusCode !in 200..299) {
                 cont.resumeWithException(RuntimeException("HTTP $statusCode fetching $url"))
                 return@dataTaskWithRequest
             }
-            cont.resume(
-                BinaryHttpResponse(
-                    bytes = data?.toByteArray() ?: ByteArray(0),
-                    notModified = false,
-                    eTag = eTag,
-                    lastModified = lastMod,
-                ),
-            )
+            cont.resume(data?.toByteArray() ?: ByteArray(0))
         }
 
         cont.invokeOnCancellation { task.cancel() }
         task.resume()
-    }
-
-    private fun NSHTTPURLResponse.headerIgnoreCase(name: String): String? {
-        val target = name.lowercase()
-        for ((k, v) in allHeaderFields) {
-            if ((k as? String)?.lowercase() == target) {
-                return v as? String
-            }
-        }
-        return null
     }
 
     @OptIn(ExperimentalForeignApi::class)

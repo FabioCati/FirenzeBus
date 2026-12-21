@@ -127,16 +127,10 @@ class ToscanaGtfsRtTransitRepository(
     private val _feedFreshness = MutableStateFlow(FeedFreshness(isLive = false))
     private var reducedMotion = false
 
-    // Bandwidth & CPU optimization: HTTP conditional validators (304 Not Modified) + byte-equality dedup
+    // CPU optimization: byte-equality deduplication skips redundant protobuf decoding
     private var lastVpBytes: ByteArray? = null
     private var lastTuBytes: ByteArray? = null
     private var lastAlertsBytes: ByteArray? = null
-    private var vpETag: String? = null
-    private var vpLastModified: String? = null
-    private var tuETag: String? = null
-    private var tuLastModified: String? = null
-    private var alertsETag: String? = null
-    private var alertsLastModified: String? = null
     private var lastTuFetchEpoch: Long = 0L
     private var lastAlertsFetchEpoch: Long = 0L
     internal var decodedPayloadsCount: Int = 0
@@ -300,12 +294,11 @@ class ToscanaGtfsRtTransitRepository(
     }
 
     /**
-     * Fetches Regione Toscana GTFS-RT Protocol Buffers feeds with conditional HTTP caching:
-     * - VehiclePositions (~70 KB) & TripUpdates (~700 KB) every 15s (30s in reduced motion)
-     * - Alerts (~2 KB) every 30s (60s in reduced motion)
+     * Fetches Regione Toscana GTFS-RT Protocol Buffers feeds:
+     * - VehiclePositions (~120 KB) & TripUpdates (~975 KB) every 15s (30s in reduced motion)
+     * - Alerts (~290 KB) every 30s (60s in reduced motion)
      *
-     * Sends `If-None-Match` / `If-Modified-Since` so unchanged server artifacts return `304 Not Modified`
-     * with zero body download, and skips protobuf decoding whenever bytes are unchanged.
+     * Skips protobuf decoding whenever response bytes are unchanged.
      *
      * @return true if live Florence entities are available after the refresh.
      */
@@ -331,67 +324,31 @@ class ToscanaGtfsRtTransitRepository(
 
         val triple = coroutineScope {
             val vp = async {
-                runCatching {
-                    httpClient.getConditional(
-                        url = VEHICLE_POSITIONS_URL,
-                        ifNoneMatch = vpETag,
-                        ifModifiedSince = vpLastModified,
-                    )
-                }.getOrNull()
+                runCatching { httpClient.getBytes(VEHICLE_POSITIONS_URL) }.getOrNull()
             }
             val tu = if (shouldFetchTu) {
                 async {
-                    runCatching {
-                        httpClient.getConditional(
-                            url = TRIP_UPDATES_URL,
-                            ifNoneMatch = tuETag,
-                            ifModifiedSince = tuLastModified,
-                        )
-                    }.getOrNull()
+                    runCatching { httpClient.getBytes(TRIP_UPDATES_URL) }.getOrNull()
                 }
             } else {
                 null
             }
             val al = if (shouldFetchAlerts) {
                 async {
-                    runCatching {
-                        httpClient.getConditional(
-                            url = ALERTS_URL,
-                            ifNoneMatch = alertsETag,
-                            ifModifiedSince = alertsLastModified,
-                        )
-                    }.getOrNull()
+                    runCatching { httpClient.getBytes(ALERTS_URL) }.getOrNull()
                 }
             } else {
                 null
             }
             Triple(vp.await(), tu?.await(), al?.await())
         }
-        val vpResp = triple.first
-        val tuResp = triple.second
-        val alResp = triple.third
-
-        if (vpResp != null) {
-            vpResp.eTag?.let { vpETag = it }
-            vpResp.lastModified?.let { vpLastModified = it }
-        }
-        if (tuResp != null) {
-            tuResp.eTag?.let { tuETag = it }
-            tuResp.lastModified?.let { tuLastModified = it }
-        }
-        if (alResp != null) {
-            alResp.eTag?.let { alertsETag = it }
-            alResp.lastModified?.let { alertsLastModified = it }
-        }
-
-        val vpBytes = vpResp?.bytes
-        val tuBytes = tuResp?.bytes
-        val alBytes = alResp?.bytes
+        val vpBytes = triple.first
+        val tuBytes = triple.second
+        val alBytes = triple.third
 
         var latestFeedTs = prevCache.feedTimestampSeconds
         var vpChanged = false
         val fiVehicles = when {
-            vpResp == null || vpResp.notModified -> prevCache.vehicles
             vpBytes == null || vpBytes.isEmpty() -> prevCache.vehicles
             lastVpBytes != null && vpBytes.contentEquals(lastVpBytes) -> prevCache.vehicles
             else -> {
@@ -416,12 +373,8 @@ class ToscanaGtfsRtTransitRepository(
         val postFetchEpoch = epochSecondsProvider()
         var tuChanged = false
         val fiTripUpdates = when {
-            tuResp == null -> prevCache.tripUpdates
-            tuResp.notModified -> {
-                lastTuFetchEpoch = postFetchEpoch
-                prevCache.tripUpdates
-            }
-            tuBytes == null || tuBytes.isEmpty() -> {
+            tuBytes == null -> prevCache.tripUpdates
+            tuBytes.isEmpty() -> {
                 lastTuFetchEpoch = postFetchEpoch
                 prevCache.tripUpdates
             }
@@ -445,12 +398,8 @@ class ToscanaGtfsRtTransitRepository(
         }
 
         val fiAlerts = when {
-            alResp == null -> prevCache.alerts
-            alResp.notModified -> {
-                lastAlertsFetchEpoch = postFetchEpoch
-                prevCache.alerts
-            }
-            alBytes == null || alBytes.isEmpty() -> {
+            alBytes == null -> prevCache.alerts
+            alBytes.isEmpty() -> {
                 lastAlertsFetchEpoch = postFetchEpoch
                 prevCache.alerts
             }

@@ -9,14 +9,7 @@ import java.util.Calendar
 import java.util.TimeZone
 
 private class AndroidBinaryHttpClient : BinaryHttpClient {
-    override suspend fun getBytes(url: String): ByteArray =
-        getConditional(url).bytes ?: ByteArray(0)
-
-    override suspend fun getConditional(
-        url: String,
-        ifNoneMatch: String?,
-        ifModifiedSince: String?,
-    ): BinaryHttpResponse = withContext(Dispatchers.IO) {
+    override suspend fun getBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12_000
@@ -26,35 +19,13 @@ private class AndroidBinaryHttpClient : BinaryHttpClient {
             setRequestProperty("User-Agent", "FirenzeBus-KMP/1.0")
             setRequestProperty("Accept", "application/x-protobuf, application/octet-stream, */*")
             setRequestProperty("Cache-Control", "no-cache")
-            if (!ifNoneMatch.isNullOrBlank()) {
-                setRequestProperty("If-None-Match", ifNoneMatch)
-            }
-            if (!ifModifiedSince.isNullOrBlank()) {
-                setRequestProperty("If-Modified-Since", ifModifiedSince)
-            }
         }
         try {
             val code = connection.responseCode
-            val eTag = connection.getHeaderField("ETag") ?: ifNoneMatch
-            val lastMod = connection.getHeaderField("Last-Modified") ?: ifModifiedSince
-            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
-                return@withContext BinaryHttpResponse(
-                    bytes = null,
-                    notModified = true,
-                    eTag = eTag,
-                    lastModified = lastMod,
-                )
-            }
             if (code !in 200..299) {
                 throw IOException("HTTP $code fetching $url")
             }
-            val body = connection.inputStream.use { it.readBytes() }
-            BinaryHttpResponse(
-                bytes = body,
-                notModified = false,
-                eTag = eTag,
-                lastModified = lastMod,
-            )
+            connection.inputStream.use { it.readBytes() }
         } finally {
             connection.disconnect()
         }
