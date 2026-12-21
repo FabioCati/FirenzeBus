@@ -34,7 +34,6 @@ interface TransitRepository {
     fun getDaySchedule(stopId: String, lineFilter: String?, serviceDay: ServiceDay): DaySchedule
     fun getTripDetail(lineId: String, originStopId: String): TripDetail
     fun search(query: String): SearchResults
-    fun setReducedMotion(reduced: Boolean)
 }
 
 interface FavoritesRepository {

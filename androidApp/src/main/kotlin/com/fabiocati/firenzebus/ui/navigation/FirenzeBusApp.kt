@@ -130,7 +130,6 @@ data class FavoriteDetailNavKey(val stopId: String) : NavKey
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun FirenzeBusRoot(
-    reducedMotion: Boolean = false,
     mapViewModel: MapViewModel = koinInject(),
     scheduleViewModel: ScheduleViewModel = koinInject(),
     tripDetailViewModel: TripDetailViewModel = koinInject(),
@@ -144,10 +143,6 @@ fun FirenzeBusRoot(
     val tripState by tripDetailViewModel.uiState.collectAsState()
     val linesState by linesViewModel.uiState.collectAsState()
     val favoritesState by favoritesViewModel.uiState.collectAsState()
-
-    LaunchedEffect(reducedMotion) {
-        mapViewModel.onSetReducedMotion(reducedMotion)
-    }
 
     FirenzeBusTheme(themeMode = themeState.themeMode) {
         val colors = LocalFirenzeColors.current
@@ -260,7 +255,6 @@ fun FirenzeBusRoot(
                                 formFactor = formFactor,
                                 hingeWidthDp = hingeWidthDp,
                                 hazeState = hazeState,
-                                reducedMotion = reducedMotion,
                                 onSelectStop = mapViewModel::onSelectStop,
                                 onTapBus = mapViewModel::onTapBus,
                                 onDismissToast = mapViewModel::onDismissBusToast,
@@ -291,7 +285,6 @@ fun FirenzeBusRoot(
                                 trip = trip,
                                 hazeState = hazeState,
                                 isSidePane = false,
-                                reducedMotion = reducedMotion,
                                 bottomPadding = PaddingValues(bottom = navBottom + 78.dp),
                                 onBack = {
                                     tripDetailViewModel.onCloseTrip()

@@ -2,7 +2,6 @@ package com.fabiocati.firenzebus
 
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -31,22 +30,9 @@ class MainActivity : ComponentActivity() {
         }
         super.onCreate(savedInstanceState)
 
-        val reducedMotion = isReducedMotionEnabled()
-
         setContent {
-            FirenzeBusRoot(reducedMotion = reducedMotion)
+            FirenzeBusRoot()
         }
-    }
-
-    private fun isReducedMotionEnabled(): Boolean {
-        val scale = runCatching {
-            Settings.Global.getFloat(
-                contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            )
-        }.getOrDefault(1f)
-        return scale == 0f
     }
 }
 
@@ -80,7 +66,6 @@ fun FirenzeBusMapPreview() {
             formFactor = FirenzeFormFactor.PHONE,
             hingeWidthDp = 0.dp,
             hazeState = hazeState,
-            reducedMotion = true,
             onSelectStop = {},
             onTapBus = {},
             onDismissToast = {},

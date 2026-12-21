@@ -419,16 +419,8 @@ private fun DrawScope.drawBusMarkers(
         val strokeColor = Color.White.copy(alpha = alpha * 0.92f)
 
         val topLeft = Offset(center.x - pillW / 2f, center.y - pillH / 2f)
-        if (bus.isEstimatedPosition && !dimmed) {
-            drawRoundRect(
-                color = lineColor.copy(alpha = 0.22f),
-                topLeft = Offset(topLeft.x - 4f, topLeft.y - 4f),
-                size = Size(pillW + 8f, pillH + 8f),
-                cornerRadius = CornerRadius((pillH + 8f) / 2f, (pillH + 8f) / 2f),
-            )
-        }
         drawRoundRect(
-            color = if (bus.isEstimatedPosition && !dimmed) lineColor.copy(alpha = 0.86f) else lineColor,
+            color = lineColor,
             topLeft = topLeft,
             size = Size(pillW, pillH),
             cornerRadius = CornerRadius(pillH / 2f, pillH / 2f),

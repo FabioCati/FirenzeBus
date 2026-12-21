@@ -66,11 +66,8 @@ class ToscanaGtfsRtTransitRepository(
             "https://regionetoscana.smartregion.toscana.it/mobility/artifacts/gtfs-rt/alerts"
 
         private val VEHICLE_POLL_INTERVAL = 15.seconds
-        private val REDUCED_MOTION_VEHICLE_POLL_INTERVAL = 30.seconds
         private const val TRIP_UPDATES_MIN_INTERVAL_SEC = 15L
-        private const val REDUCED_MOTION_TRIP_UPDATES_MIN_INTERVAL_SEC = 30L
         private const val ALERTS_MIN_INTERVAL_SEC = 30L
-        private const val REDUCED_MOTION_ALERTS_MIN_INTERVAL_SEC = 60L
         private val FRESHNESS_TICK_INTERVAL = 15.seconds
         private const val ESTIMATION_START_LAG_SEC = 10L
         private const val ESTIMATION_MAX_HORIZON_SEC = 660L // 5m full speed + 6m damped taper from snapshot receipt
@@ -125,7 +122,6 @@ class ToscanaGtfsRtTransitRepository(
     private val _cache = MutableStateFlow(RealtimeCache())
     private val _liveBuses = MutableStateFlow(FlorenceSeedData.initialBuses())
     private val _feedFreshness = MutableStateFlow(FeedFreshness(isLive = false))
-    private var reducedMotion = false
 
     // CPU optimization: byte-equality deduplication skips redundant protobuf decoding
     private var lastVpBytes: ByteArray? = null
@@ -187,7 +183,7 @@ class ToscanaGtfsRtTransitRepository(
             scope.launch {
                 while (isActive) {
                     refreshNow()
-                    delay(if (reducedMotion) REDUCED_MOTION_VEHICLE_POLL_INTERVAL else VEHICLE_POLL_INTERVAL)
+                    delay(VEHICLE_POLL_INTERVAL)
                 }
             }
             // Lightweight freshness ticker: updates displayed feed age without interrupting bus tracks
@@ -270,33 +266,10 @@ class ToscanaGtfsRtTransitRepository(
         return SearchResults(stops = matchedStops, lines = matchedLines)
     }
 
-    override fun setReducedMotion(reduced: Boolean) {
-        val changed = reducedMotion != reduced
-        reducedMotion = reduced
-        fallback.setReducedMotion(reduced)
-        if (changed && _cache.value.hasLiveData) {
-            val cache = _cache.value
-            val nowSec = currentExactEpochSeconds()
-            val mappedBuses = buildLiveBuses(
-                vehicles = cache.vehicles,
-                tripUpdates = cache.tripUpdates,
-                nowEpoch = nowSec.toLong(),
-                nowSec = nowSec,
-                feedTimestampSeconds = cache.feedTimestampSeconds,
-                allowEstimation = !reducedMotion,
-                prevBusesById = emptyMap(),
-                vpChanged = true,
-            )
-            if (mappedBuses.isNotEmpty()) {
-                _liveBuses.value = mappedBuses
-            }
-        }
-    }
-
     /**
      * Fetches Regione Toscana GTFS-RT Protocol Buffers feeds:
-     * - VehiclePositions (~120 KB) & TripUpdates (~975 KB) every 15s (30s in reduced motion)
-     * - Alerts (~290 KB) every 30s (60s in reduced motion)
+     * - VehiclePositions (~120 KB) & TripUpdates (~975 KB) every 15s
+     * - Alerts (~290 KB) every 30s
      *
      * Skips protobuf decoding whenever response bytes are unchanged.
      *
@@ -305,22 +278,12 @@ class ToscanaGtfsRtTransitRepository(
     suspend fun refreshNow(forceAll: Boolean = false): Boolean = try {
         val fetchStartEpoch = epochSecondsProvider()
         val prevCache = _cache.value
-        val tuInterval = if (reducedMotion) {
-            REDUCED_MOTION_TRIP_UPDATES_MIN_INTERVAL_SEC
-        } else {
-            TRIP_UPDATES_MIN_INTERVAL_SEC
-        }
-        val alertsInterval = if (reducedMotion) {
-            REDUCED_MOTION_ALERTS_MIN_INTERVAL_SEC
-        } else {
-            ALERTS_MIN_INTERVAL_SEC
-        }
         val shouldFetchTu = forceAll ||
             lastTuFetchEpoch == 0L ||
-            (fetchStartEpoch - lastTuFetchEpoch) >= tuInterval
+            (fetchStartEpoch - lastTuFetchEpoch) >= TRIP_UPDATES_MIN_INTERVAL_SEC
         val shouldFetchAlerts = forceAll ||
             lastAlertsFetchEpoch == 0L ||
-            (fetchStartEpoch - lastAlertsFetchEpoch) >= alertsInterval
+            (fetchStartEpoch - lastAlertsFetchEpoch) >= ALERTS_MIN_INTERVAL_SEC
 
         val triple = coroutineScope {
             val vp = async {
@@ -469,7 +432,6 @@ class ToscanaGtfsRtTransitRepository(
                     nowEpoch = now,
                     nowSec = nowSec,
                     feedTimestampSeconds = effectiveFeedTs,
-                    allowEstimation = !reducedMotion,
                     prevBusesById = prevBusesById,
                     vpChanged = vpChanged || !prevCache.hasLiveData,
                 )
@@ -713,7 +675,6 @@ class ToscanaGtfsRtTransitRepository(
         nowEpoch: Long,
         nowSec: Double,
         gpsAnchorEpochSeconds: Double,
-        allowMotionTrack: Boolean,
     ): EtaBracketResult? {
         if (timedStops.size < 2) return null
         val prevIdx = timedStops.indexOfLast { it.timeSec <= nowEpoch }
@@ -760,15 +721,6 @@ class ToscanaGtfsRtTransitRepository(
         val estLon = a.longitude + (b.longitude - a.longitude) * segT
 
         if (!FlorenceGtfsCatalog.isInGreaterFlorence(estLat, estLon)) return null
-
-        if (!allowMotionTrack) {
-            return EtaBracketResult(
-                latitude = estLat,
-                longitude = estLon,
-                nextStopName = nextStop.name,
-                motionTrack = null,
-            )
-        }
 
         val waypoints = buildRoadWaypoints(
             routeId = routeId,
@@ -1037,7 +989,6 @@ class ToscanaGtfsRtTransitRepository(
         nowEpoch: Long,
         nowSec: Double,
         feedTimestampSeconds: Long,
-        allowEstimation: Boolean,
         prevBus: LiveBus?,
         vpChanged: Boolean,
     ): ResolvedRoadMotion {
@@ -1045,7 +996,7 @@ class ToscanaGtfsRtTransitRepository(
         val anchorTs = if (vp.timestampSeconds > 0L) vp.timestampSeconds else feedTimestampSeconds
 
         fun gpsFallbackMotion(nextStopName: String?): ResolvedRoadMotion {
-            if (allowEstimation && vpChanged && prevBus != null) {
+            if (vpChanged && prevBus != null) {
                 val glide = buildGpsArrivalGlideTrack(
                     prevPt = prevBus.waypointAt(nowSec),
                     targetLat = rawPos.latitude,
@@ -1069,8 +1020,8 @@ class ToscanaGtfsRtTransitRepository(
             return ResolvedRoadMotion(rawPos.latitude, rawPos.longitude, false, nextStopName, null)
         }
 
-        if (!allowEstimation || matchingTu == null) {
-            if (!vpChanged && prevBus != null && allowEstimation) {
+        if (matchingTu == null) {
+            if (!vpChanged && prevBus != null) {
                 val prevPt = prevBus.waypointAt(nowSec)
                 return ResolvedRoadMotion(
                     latitude = prevPt.latitude,
@@ -1110,7 +1061,6 @@ class ToscanaGtfsRtTransitRepository(
                     nowEpoch = nowEpoch,
                     nowSec = nowSec,
                     gpsAnchorEpochSeconds = gpsAnchor,
-                    allowMotionTrack = true,
                 )
                 val etaTrack = etaBracket?.motionTrack
                 if (etaTrack != null) {
@@ -1273,7 +1223,6 @@ class ToscanaGtfsRtTransitRepository(
         nowEpoch: Long,
         nowSec: Double,
         feedTimestampSeconds: Long,
-        allowEstimation: Boolean,
         prevBusesById: Map<String, LiveBus> = emptyMap(),
         vpChanged: Boolean = true,
     ): List<LiveBus> {
@@ -1325,7 +1274,6 @@ class ToscanaGtfsRtTransitRepository(
                 nowEpoch = nowEpoch,
                 nowSec = nowSec,
                 feedTimestampSeconds = feedTimestampSeconds,
-                allowEstimation = allowEstimation,
                 prevBus = prevBus,
                 vpChanged = vpChanged,
             )
@@ -1366,7 +1314,6 @@ class ToscanaGtfsRtTransitRepository(
                 nowEpoch = nowEpoch,
                 nowSec = nowSec,
                 gpsAnchorEpochSeconds = syntheticGpsAnchor,
-                allowMotionTrack = allowEstimation,
             ) ?: continue
 
             coveredTripIds.add(tripId)
@@ -1376,7 +1323,7 @@ class ToscanaGtfsRtTransitRepository(
 
             val busId = "at-trip-$tripId"
             val prevBus = prevBusesById[busId]
-            val finalTrack = if (allowEstimation && etaBracket.motionTrack != null && prevBus != null) {
+            val finalTrack = if (etaBracket.motionTrack != null && prevBus != null) {
                 stitchRubberBandTrack(
                     prevPt = prevBus.waypointAt(nowSec),
                     freshTrack = etaBracket.motionTrack,

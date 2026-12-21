@@ -71,7 +71,6 @@ fun TripDetailContent(
     trip: TripDetail,
     hazeState: HazeState?,
     isSidePane: Boolean,
-    reducedMotion: Boolean,
     bottomPadding: PaddingValues,
     onBack: () -> Unit,
     onStopClick: (String) -> Unit,
@@ -209,7 +208,6 @@ fun TripDetailContent(
                     isFirst = idx == 0,
                     isLast = idx == trip.stops.lastIndex,
                     lineColor = heroColor,
-                    reducedMotion = reducedMotion,
                     onClick = { onStopClick(stop.stopId) },
                 )
             }
@@ -223,7 +221,6 @@ private fun TripTimelineStopRow(
     isFirst: Boolean,
     isLast: Boolean,
     lineColor: Color,
-    reducedMotion: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = LocalFirenzeColors.current
@@ -235,7 +232,7 @@ private fun TripTimelineStopRow(
     }
     val contentAlpha = if (stop.state == TripStopState.PASSED) 0.52f else 1f
 
-    val pulseScale = if (stop.state == TripStopState.CURRENT && !reducedMotion) {
+    val pulseScale = if (stop.state == TripStopState.CURRENT) {
         val transition = rememberInfiniteTransition(label = "busNodePulse")
         val animated by transition.animateFloat(
             initialValue = 1f,

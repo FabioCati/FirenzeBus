@@ -231,13 +231,13 @@ fun PunctualityPill(
 
 @Composable
 fun LivePulsingDot(
-    reducedMotion: Boolean = false,
+    animate: Boolean = true,
     dotColor: Color = LocalFirenzeColors.current.petrol,
     modifier: Modifier = Modifier,
 ) {
     val scale: Float
     val alpha: Float
-    if (reducedMotion) {
+    if (!animate) {
         scale = 1f
         alpha = 1f
     } else {
@@ -378,7 +378,6 @@ fun ArrivalRowItem(
 fun StopModeSegmentedSwitch(
     selectedTab: StopSheetTab,
     hazeState: HazeState?,
-    reducedMotion: Boolean,
     onSelectTab: (StopSheetTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -408,7 +407,7 @@ fun StopModeSegmentedSwitch(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (tab == StopSheetTab.LIVE) {
-                    LivePulsingDot(reducedMotion = reducedMotion)
+                    LivePulsingDot()
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.Schedule,

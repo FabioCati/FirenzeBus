@@ -220,10 +220,6 @@ class MapViewModel(
     fun onCloseTrip() = session.closeTrip()
 
     fun onRecenter() = onFocusUserLocation()
-
-    fun onSetReducedMotion(reduced: Boolean) {
-        transitRepository.setReducedMotion(reduced)
-    }
 }
 
 // ===================== 2. SCHEDULE VIEWMODEL =====================

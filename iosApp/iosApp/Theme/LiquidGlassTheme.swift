@@ -258,21 +258,18 @@ struct PunctualityPillView: View {
 }
 
 struct LivePulsingDotView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let color: Color
     var size: CGFloat = 7
     @State private var pulse = false
 
     var body: some View {
         ZStack {
-            if !reduceMotion {
-                Circle()
-                    .fill(color.opacity(0.32))
-                    .frame(width: size * 2.1, height: size * 2.1)
-                    .scaleEffect(pulse ? 1.25 : 0.7)
-                    .opacity(pulse ? 0.0 : 0.75)
-                    .animation(.easeOut(duration: 1.6).repeatForever(autoreverses: false), value: pulse)
-            }
+            Circle()
+                .fill(color.opacity(0.32))
+                .frame(width: size * 2.1, height: size * 2.1)
+                .scaleEffect(pulse ? 1.25 : 0.7)
+                .opacity(pulse ? 0.0 : 0.75)
+                .animation(.easeOut(duration: 1.6).repeatForever(autoreverses: false), value: pulse)
             Circle()
                 .fill(color)
                 .frame(width: size, height: size)

@@ -180,10 +180,6 @@ final class FirenzeBusStore {
         mapViewModel.onFocusUserLocation()
     }
 
-    func setReducedMotion(_ reduced: Bool) {
-        mapViewModel.onSetReducedMotion(reduced: reduced)
-    }
-
     // MARK: - Schedule Intents
     func selectServiceDay(_ day: ServiceDay) {
         scheduleViewModel.onSelectServiceDay(day: day)

@@ -65,7 +65,6 @@ private const val LAYER_STOPS = "fb-stops-layer"
 private const val LAYER_STOPS_LABELS = "fb-stops-labels-layer"
 private const val LAYER_USER_LOCATION_HALO = "fb-user-location-halo-layer"
 private const val LAYER_USER_LOCATION_DOT = "fb-user-location-dot-layer"
-private const val LAYER_BUSES_ESTIMATED_HALO = "fb-buses-estimated-halo-layer"
 private const val LAYER_BUSES = "fb-buses-layer"
 private const val LAYER_BUSES_LABELS = "fb-buses-labels-layer"
 
@@ -108,7 +107,6 @@ fun FlorenceTransitMap(
     userLocation: UserLocation? = null,
     cameraFocusTick: Int = 0,
     mapContentPadding: PaddingValues = PaddingValues(0.dp),
-    reducedMotion: Boolean = false,
     rendererMode: MapRendererMode = MapRendererMode.MAPLIBRE_WITH_FALLBACK,
 ) {
     val isPreview = LocalInspectionMode.current
@@ -147,7 +145,6 @@ fun FlorenceTransitMap(
                 userLocation = userLocation,
                 cameraFocusTick = cameraFocusTick,
                 mapContentPadding = mapContentPadding,
-                reducedMotion = reducedMotion,
                 onStopClick = onStopClick,
                 onBusClick = onBusClick,
                 onStyleReady = { mapLibreReady = true },
@@ -170,7 +167,6 @@ private fun MapLibreFlorenceHost(
     userLocation: UserLocation?,
     cameraFocusTick: Int,
     mapContentPadding: PaddingValues,
-    reducedMotion: Boolean,
     onStopClick: (String) -> Unit,
     onBusClick: (String) -> Unit,
     onStyleReady: () -> Unit,
@@ -281,35 +277,16 @@ private fun MapLibreFlorenceHost(
             selectedLineId = selectedLineId,
             filter = busFilter,
             coordOverrides = renderedBusCoords.ifEmpty { null },
-            nowEpochSeconds = System.currentTimeMillis() / 1000.0,
         )
     }
 
-    // Continuous 30fps road-following animation along official GTFS shapes (paused when zoomed out or reducedMotion)
-    LaunchedEffect(mapRef, styleReady, buses, reducedMotion, busesZoomVisible) {
+    // Continuous 30fps road-following animation along official GTFS shapes (paused when zoomed out)
+    LaunchedEffect(mapRef, styleReady, buses, busesZoomVisible) {
         if (!styleReady) return@LaunchedEffect
-        val initialStyle = mapRef?.style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
+        mapRef?.style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
 
         val initNowSec = System.currentTimeMillis() / 1000.0
         val initNowNs = System.nanoTime()
-
-        if (reducedMotion) {
-            microBlendOffsets.clear()
-            crossFades.clear()
-            renderedBusCoords.clear()
-            buses.forEach { b -> renderedBusCoords[b.id] = b.position.latitude to b.position.longitude }
-            updateBusesGeoJson(
-                initialStyle,
-                currentLines,
-                buses,
-                currentSelectedLineId,
-                currentBusFilter,
-                renderedBusCoords,
-                null,
-                initNowSec,
-            )
-            return@LaunchedEffect
-        }
 
         // Handle residual snapshot deltas: <=50m micro-blends smoothly; >50m relocations dissolve cleanly
         // (never flying diagonally across buildings)
@@ -401,7 +378,6 @@ private fun MapLibreFlorenceHost(
                 filter = currentBusFilter,
                 coordOverrides = frameCoords,
                 opacityMultipliers = opacityOverrides,
-                nowEpochSeconds = nowSec,
             )
             return anyActiveMotion
         }
@@ -619,21 +595,6 @@ private fun setupTransitLayers(style: Style, isDark: Boolean) {
         )
     }
 
-    if (style.getLayer(LAYER_BUSES_ESTIMATED_HALO) == null) {
-        style.addLayer(
-            CircleLayer(LAYER_BUSES_ESTIMATED_HALO, SOURCE_BUSES)
-                .withProperties(
-                    PropertyFactory.circleRadius(16.5f),
-                    PropertyFactory.circleColor(Expression.get("color")),
-                    PropertyFactory.circleOpacity(Expression.get("estimatedHaloOpacity")),
-                    PropertyFactory.circleStrokeColor(Expression.get("statusColor")),
-                    PropertyFactory.circleStrokeWidth(1.4f),
-                    PropertyFactory.circleStrokeOpacity(Expression.get("estimatedStrokeOpacity")),
-                )
-                .apply { setMinZoom(MIN_ZOOM_BUSES) },
-        )
-    }
-
     if (style.getLayer(LAYER_BUSES) == null) {
         style.addLayer(
             CircleLayer(LAYER_BUSES, SOURCE_BUSES)
@@ -716,7 +677,6 @@ private fun updateBusesGeoJson(
     filter: BusFilter,
     coordOverrides: Map<String, Pair<Double, Double>>? = null,
     opacityMultipliers: Map<String, Double>? = null,
-    nowEpochSeconds: Double = System.currentTimeMillis() / 1000.0,
 ) {
     if (!style.isFullyLoaded) return
     val linesById = lines.associateBy { it.id }
@@ -738,15 +698,8 @@ private fun updateBusesGeoJson(
         val coords = coordOverrides?.get(bus.id)
         val lat = coords?.first ?: bus.position.latitude
         val lon = coords?.second ?: bus.position.longitude
-        val estimated = bus.isEstimatedAt(nowEpochSeconds)
         val fadeMul = opacityMultipliers?.get(bus.id) ?: 1.0
-        val baseOpacity = when {
-            dimmed -> 0.18
-            estimated -> 0.88
-            else -> 1.0
-        } * fadeMul
-        val estHaloOpacity = (if (estimated && !dimmed) 0.22 else 0.0) * fadeMul
-        val estStrokeOpacity = (if (estimated && !dimmed) 0.55 else 0.0) * fadeMul
+        val baseOpacity = (if (dimmed) 0.18 else 1.0) * fadeMul
 
         Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply {
             addStringProperty("busId", bus.id)
@@ -754,8 +707,6 @@ private fun updateBusesGeoJson(
             addStringProperty("color", colorHex)
             addStringProperty("statusColor", statusHex)
             addNumberProperty("opacity", baseOpacity)
-            addNumberProperty("estimatedHaloOpacity", estHaloOpacity)
-            addNumberProperty("estimatedStrokeOpacity", estStrokeOpacity)
         }
     }
     runCatching {

@@ -3,7 +3,6 @@ import Shared
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: FirenzeBusStore
 
     var body: some View {
@@ -78,12 +77,6 @@ struct ContentView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: store.tripState.tripDetail?.tripCode)
-        }
-        .onAppear {
-            store.setReducedMotion(reduceMotion)
-        }
-        .onChange(of: reduceMotion) { _, newValue in
-            store.setReducedMotion(newValue)
         }
     }
 

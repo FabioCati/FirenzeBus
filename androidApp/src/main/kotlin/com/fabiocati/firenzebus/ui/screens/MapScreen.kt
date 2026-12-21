@@ -116,7 +116,6 @@ fun MapScreen(
     formFactor: FirenzeFormFactor,
     hingeWidthDp: Dp,
     hazeState: HazeState,
-    reducedMotion: Boolean,
     onSelectStop: (String) -> Unit,
     onTapBus: (String) -> Unit,
     onDismissToast: () -> Unit,
@@ -223,7 +222,6 @@ fun MapScreen(
                 userLocation = mapState.userLocation,
                 cameraFocusTick = mapState.cameraFocusTick,
                 mapContentPadding = mapContentPadding,
-                reducedMotion = reducedMotion,
                 onStopClick = { stopId ->
                     searchDropdownOpen = false
                     onSelectStop(stopId)
@@ -285,7 +283,6 @@ fun MapScreen(
                         trip = activeTripDetail,
                         hazeState = hazeState,
                         isSidePane = true,
-                        reducedMotion = reducedMotion,
                         bottomPadding = PaddingValues(bottom = navBottom + 12.dp),
                         onBack = onCloseTrip,
                         onStopClick = { stopId ->
@@ -299,7 +296,6 @@ fun MapScreen(
                         scheduleState = scheduleState,
                         hazeState = hazeState,
                         isSidePane = true,
-                        reducedMotion = reducedMotion,
                         bottomContentPadding = PaddingValues(bottom = navBottom + 12.dp),
                         sheetState = null,
                         onToggleFavorite = onToggleFavorite,
@@ -334,7 +330,6 @@ fun MapScreen(
                             scheduleState = scheduleState,
                             hazeState = hazeState,
                             isSidePane = false,
-                            reducedMotion = reducedMotion,
                             bottomContentPadding = PaddingValues(bottom = navBottom + 80.dp),
                             sheetState = sheetState,
                             onToggleFavorite = onToggleFavorite,
@@ -369,7 +364,6 @@ fun MapScreen(
                         userLocation = mapState.userLocation,
                         cameraFocusTick = mapState.cameraFocusTick,
                         mapContentPadding = mapContentPadding,
-                        reducedMotion = reducedMotion,
                         onStopClick = { stopId ->
                             searchDropdownOpen = false
                             onSelectStop(stopId)
@@ -562,7 +556,7 @@ fun MapScreen(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         LivePulsingDot(
-                            reducedMotion = reducedMotion || !freshness.isLive,
+                            animate = freshness.isLive,
                             dotColor = dotColor,
                         )
                         Text(
@@ -780,7 +774,6 @@ private fun StopBoardPanel(
     scheduleState: ScheduleUiState,
     hazeState: HazeState,
     isSidePane: Boolean,
-    reducedMotion: Boolean,
     bottomContentPadding: PaddingValues,
     sheetState: SheetState?,
     onToggleFavorite: (String) -> Unit,
@@ -913,7 +906,6 @@ private fun StopBoardPanel(
         StopModeSegmentedSwitch(
             selectedTab = mapState.sheetTab,
             hazeState = null,
-            reducedMotion = reducedMotion,
             onSelectTab = onSelectSheetTab,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
         )

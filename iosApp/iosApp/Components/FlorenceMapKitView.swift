@@ -23,17 +23,7 @@ private final class BusMotionTransitionCache {
     private var microBlends: [String: MicroBlend] = [:]
     private var crossFades: [String: CrossFade] = [:]
 
-    func onSnapshot(_ buses: [LiveBus], nowSec: Double, reduceMotion: Bool, visible: Bool) {
-        if reduceMotion {
-            microBlends.removeAll()
-            crossFades.removeAll()
-            renderedCoords.removeAll()
-            for bus in buses {
-                renderedCoords[bus.id] = (bus.position.latitude, bus.position.longitude)
-            }
-            return
-        }
-
+    func onSnapshot(_ buses: [LiveBus], nowSec: Double, visible: Bool) {
         if !renderedCoords.isEmpty && visible {
             for bus in buses {
                 guard let prev = renderedCoords[bus.id] else { continue }
@@ -69,16 +59,8 @@ private final class BusMotionTransitionCache {
 
     func resolve(
         bus: LiveBus,
-        nowSec: Double,
-        reduceMotion: Bool
+        nowSec: Double
     ) -> (coord: CLLocationCoordinate2D, opacityMultiplier: Double) {
-        if reduceMotion {
-            let lat = bus.position.latitude
-            let lon = bus.position.longitude
-            renderedCoords[bus.id] = (lat, lon)
-            return (CLLocationCoordinate2D(latitude: lat, longitude: lon), 1.0)
-        }
-
         let wp = bus.waypointAt(epochSeconds: nowSec)
         var lat = wp.latitude
         var lon = wp.longitude
@@ -117,7 +99,6 @@ private final class BusMotionTransitionCache {
 
 struct FlorenceMapKitView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let stops: [Stop]
     let lines: [TransitLine]
@@ -172,16 +153,15 @@ struct FlorenceMapKitView: View {
         let hasActiveMotion = buses.contains { $0.motionTrack?.isMovingAt(epochSeconds: probeNowSec) == true }
             || transitionCache.hasActiveTransitions(at: probeNowSec)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: reduceMotion || !showBuses || !hasActiveMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !showBuses || !hasActiveMotion)) { timeline in
             let nowSec = timeline.date.timeIntervalSince1970
-            let visibleBuses: [(bus: LiveBus, coord: CLLocationCoordinate2D, estimated: Bool, opacityMul: Double)] = showBuses
+            let visibleBuses: [(bus: LiveBus, coord: CLLocationCoordinate2D, opacityMul: Double)] = showBuses
                 ? buses.compactMap { bus in
-                    let resolved = transitionCache.resolve(bus: bus, nowSec: nowSec, reduceMotion: reduceMotion)
+                    let resolved = transitionCache.resolve(bus: bus, nowSec: nowSec)
                     guard isVisible(lat: resolved.coord.latitude, lon: resolved.coord.longitude, in: visibleRegion) else {
                         return nil
                     }
-                    let est = !reduceMotion && bus.isEstimatedAt(epochSeconds: nowSec)
-                    return (bus, resolved.coord, est, resolved.opacityMultiplier)
+                    return (bus, resolved.coord, resolved.opacityMultiplier)
                 }
                 : []
 
@@ -279,17 +259,12 @@ struct FlorenceMapKitView: View {
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3.5)
                                     .background(
-                                        Color(hex: lineColorHex).opacity(item.estimated ? 0.86 : 1.0),
+                                        Color(hex: lineColorHex),
                                         in: Capsule()
                                     )
                                     .overlay(
                                         Capsule()
-                                            .strokeBorder(
-                                                Color.white,
-                                                style: item.estimated
-                                                    ? StrokeStyle(lineWidth: 1.6, dash: [3, 2])
-                                                    : StrokeStyle(lineWidth: 1.8)
-                                            )
+                                            .strokeBorder(Color.white, lineWidth: 1.8)
                                     )
                                     .shadow(color: Color.black.opacity(0.32), radius: 4, y: 2)
 
@@ -305,7 +280,7 @@ struct FlorenceMapKitView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(
-                            "Bus linea \(bus.lineId), \(PunctualityFormatter.shared.fullLabel(delayMinutes: bus.delayMinutes))\(item.estimated ? ", posizione stimata" : "")"
+                            "Bus linea \(bus.lineId), \(PunctualityFormatter.shared.fullLabel(delayMinutes: bus.delayMinutes))"
                         )
                     }
                     .annotationTitles(.hidden)
@@ -323,7 +298,6 @@ struct FlorenceMapKitView: View {
             transitionCache.onSnapshot(
                 updatedBuses,
                 nowSec: Date().timeIntervalSince1970,
-                reduceMotion: reduceMotion,
                 visible: showBuses
             )
         }
@@ -333,12 +307,8 @@ struct FlorenceMapKitView: View {
                 span: Self.overviewSpan
             )
             visibleRegion = region
-            if reduceMotion {
+            withAnimation(.easeInOut(duration: 0.45)) {
                 cameraPosition = .region(region)
-            } else {
-                withAnimation(.easeInOut(duration: 0.45)) {
-                    cameraPosition = .region(region)
-                }
             }
         }
         .onChange(of: selectedStopId) { _, newStopId in
@@ -361,12 +331,8 @@ struct FlorenceMapKitView: View {
             span: targetSpan
         )
         visibleRegion = region
-        if reduceMotion {
+        withAnimation(.easeInOut(duration: 0.4)) {
             cameraPosition = .region(region)
-        } else {
-            withAnimation(.easeInOut(duration: 0.4)) {
-                cameraPosition = .region(region)
-            }
         }
     }
 }

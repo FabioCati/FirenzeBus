@@ -53,14 +53,12 @@ class FlorenceMockTransitRepository(
 
     private val _liveBuses = MutableStateFlow(FlorenceSeedData.initialBuses())
     private val _feedFreshness = MutableStateFlow(FeedFreshness(isLive = false))
-    private val _reducedMotion = MutableStateFlow(false)
 
     init {
         if (enableLiveSimulation) {
             scope.launch {
                 while (isActive) {
-                    val intervalMs = if (_reducedMotion.value) 4000L else 950L
-                    delay(intervalMs)
+                    delay(950L)
                     tickBuses()
                 }
             }
@@ -349,10 +347,6 @@ class FlorenceMockTransitRepository(
         }.take(3)
 
         return SearchResults(stops = stopMatches, lines = lineMatches)
-    }
-
-    override fun setReducedMotion(reduced: Boolean) {
-        _reducedMotion.value = reduced
     }
 
     fun tickBuses() {
